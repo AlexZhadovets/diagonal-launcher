@@ -530,17 +530,28 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
 
     /** Launcher settings (the "Diagonal" tile in the big quick panel). */
     void showLauncherSettings() {
+        String[] rows = {
+                getString(R.string.theme) + ": " + getResources().getStringArray(R.array.themes)[prefs.getInt(KEY_THEME, 0)],
+                getString(R.string.set_toggles),
+                getString(R.string.set_notif_access),
+                getString(R.string.alert_region)};
+        shownDialog = dialog().setTitle(R.string.app_name)
+                .setItems(rows, (d, which) -> {
+                    if (which == 0) chooseTheme();
+                    else if (which == 1) showLauncherToggles();
+                    else if (which == 2) openNotificationAccess();
+                    else chooseAlertRegion();
+                })
+                .show();
+    }
+
+    private void showLauncherToggles() {
         String[] items = {getString(R.string.set_hide_status), getString(R.string.set_lock_snapshot),
                 getString(R.string.set_quick_one), getString(R.string.set_widgets_one), getString(R.string.set_swap_swipes)};
         boolean[] checked = {prefs.getBoolean(KEY_HIDE_STATUS, true), prefs.getBoolean(KEY_LOCK_SNAPSHOT, false),
                 prefs.getBoolean(Panels.KEY_QUICK_ONE, false), prefs.getBoolean(Panels.KEY_WIDGETS_ONE, false),
                 prefs.getBoolean(Panels.KEY_SWAP_SWIPES, false)};
-        TextView themeRow = menuRow(getString(R.string.theme) + ": "
-                + getResources().getStringArray(R.array.themes)[prefs.getInt(KEY_THEME, 0)] + "  ›", () -> {
-            if (shownDialog != null) shownDialog.dismiss();
-            chooseTheme();
-        });
-        shownDialog = dialog().setCustomTitle(themeRow)
+        shownDialog = dialog().setTitle(R.string.set_toggles)
                 .setMultiChoiceItems(items, checked, (d, which, on) -> {
                     if (which == 0) { prefs.edit().putBoolean(KEY_HIDE_STATUS, on).apply(); applySystemBars(); }
                     else if (which == 1) {
@@ -550,8 +561,6 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
                     else if (which == 3) prefs.edit().putBoolean(Panels.KEY_WIDGETS_ONE, on).apply();
                     else if (which == 4) prefs.edit().putBoolean(Panels.KEY_SWAP_SWIPES, on).apply();
                 })
-                .setNeutralButton(R.string.set_notif_access, (d, w) -> openNotificationAccess())
-                .setNegativeButton(R.string.alert_region, (d, w) -> chooseAlertRegion())
                 .setPositiveButton(android.R.string.ok, null)
                 .show();
     }

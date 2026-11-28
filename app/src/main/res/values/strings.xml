@@ -106,4 +106,5 @@
         <item>Burgundy &amp; cream</item>
         <item>Black &amp; red</item>
     </string-array>
+    <string name="set_toggles">Swipes &amp; look</string>
 </resources>

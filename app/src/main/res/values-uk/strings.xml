@@ -106,4 +106,5 @@
         <item>Бордо і крем</item>
         <item>Чорно-червона</item>
     </string-array>
+    <string name="set_toggles">Свайпи та вигляд</string>
 </resources>
