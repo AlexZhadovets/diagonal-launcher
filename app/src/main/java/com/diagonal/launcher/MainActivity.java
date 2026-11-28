@@ -429,7 +429,8 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
 
         String notifLine = null;
         InfoHub.Notif n = info.notif;
-        if (n != null) {
+        // no pop-in on arrival (player line / clock page): notifications live only on their own tablet pages
+        if (false && n != null) {
             AppEntry app = appFor(n.pkg);
             String from = app != null ? app.label : "";
             String who = n.title.isEmpty() ? from : (from.isEmpty() ? n.title : from + " · " + n.title);
