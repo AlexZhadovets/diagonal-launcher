@@ -443,8 +443,8 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
         currentPageId = pageId(currentPage);
         diagonal.setPager(pages.size(), tabletPage);
         diagonal.setTabletDismissable(currentPage instanceof NotifList.Item);
-        InfoHub.Media playing = info.media != null && info.media.playing ? info.media : null;
-        diagonal.setPlayingPackage(playing != null ? playing.pkg : null);
+        InfoHub.Media nowPlaying = info.media != null && info.media.playing ? info.media : null;
+        diagonal.setPlayingPackage(nowPlaying != null ? nowPlaying.pkg : null);
         diagonal.setNotificationCounts(notificationCounts());
 
         String notifLine = null;
