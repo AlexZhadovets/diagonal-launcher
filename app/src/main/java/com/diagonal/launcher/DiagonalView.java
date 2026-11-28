@@ -805,6 +805,55 @@ public class DiagonalView extends View {
         canvas.restore();
     }
 
+    // ---- "now playing" bars and notification counts on app stripes ----
+
+    private String playingPkg;
+    private java.util.Map<String, Integer> notifCounts = new java.util.HashMap<>();
+    private final Paint eqPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint badgePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint badgeText = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+    /** Package of the app whose music is playing (null = none): its stripe gets little dancing bars. */
+    public void setPlayingPackage(String pkg) {
+        if (java.util.Objects.equals(pkg, playingPkg)) return;
+        playingPkg = pkg;
+        invalidate();
+    }
+
+    /** Unread notifications per package: a small counter at the stripe's screen edge. */
+    public void setNotificationCounts(java.util.Map<String, Integer> counts) {
+        if (counts.equals(notifCounts)) return;
+        notifCounts = counts;
+        invalidate();
+    }
+
+    private void drawEqualizer(Canvas canvas, float x, float mid, int color) {
+        long now = android.os.SystemClock.uptimeMillis();
+        float bw = 3.5f * dp, gap = 3f * dp, base = mid + 9 * dp, maxH = 18 * dp;
+        eqPaint.setColor(color);
+        for (int i = 0; i < 4; i++) {
+            double ph = now / (170.0 + i * 37) + i * 1.7;
+            float h = (float) (0.25 + 0.75 * Math.abs(Math.sin(ph) * Math.cos(ph * 0.53))) * maxH;
+            float bx = x + i * (bw + gap);
+            tmpRect.set(bx, base - h, bx + bw, base);
+            canvas.drawRoundRect(tmpRect, bw / 2, bw / 2, eqPaint);
+        }
+        postInvalidateDelayed(60);   // ~16 fps, only while something plays and the stripe is drawn
+    }
+
+    private void drawBadge(Canvas canvas, float cx, float cy, int n, int stripe, int ink) {
+        String t = n > 99 ? "99+" : String.valueOf(n);
+        badgeText.setTextSize(11 * dp);
+        badgeText.setFakeBoldText(true);
+        badgeText.setTextAlign(Paint.Align.CENTER);
+        float r = 9 * dp, w = Math.max(0f, badgeText.measureText(t) - 8 * dp);
+        badgePaint.setColor(ink);
+        tmpRect.set(cx - r - w / 2, cy - r, cx + r + w / 2, cy + r);
+        canvas.drawRoundRect(tmpRect, r, r, badgePaint);
+        badgeText.setColor(stripe | 0xFF000000);
+        canvas.drawText(t, cx, cy - (badgeText.ascent() + badgeText.descent()) / 2, badgeText);
+    }
+
     private void drawStripe(Canvas canvas, AppEntry app, float s) {
         float half = band / 2f;
         float far = screenS() * 2f;
@@ -857,6 +906,11 @@ public class DiagonalView extends View {
         if (textW > 0) {
             canvas.drawText(label, 0, label.length(), x0 + iconSize + iconGap, mid + baselineOffset, textPaint);
         }
+        String pkg = app.component.getPackageName();
+        float rightEnd = s + mid - tMin;
+        if (pkg.equals(playingPkg)) drawEqualizer(canvas, Math.min(x0 + groupW + 12 * dp, rightEnd - 60 * dp), mid, app.textColor);
+        Integer cnt = notifCounts.get(pkg);
+        if (cnt != null && cnt > 0) drawBadge(canvas, rightEnd - 16 * dp, mid, cnt, app.color, app.textColor);
         canvas.restore();
     }
 

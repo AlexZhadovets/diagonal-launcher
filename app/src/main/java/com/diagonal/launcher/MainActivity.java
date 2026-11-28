@@ -365,6 +365,23 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
     private Object currentPage;
     private Object currentPageId;   // keeps the same page when the list changes around it
 
+    /** Clearable notifications per app (group summaries and Diagonal's own left out). */
+    private Map<String, Integer> notificationCounts() {
+        Map<String, Integer> out = new java.util.HashMap<>();
+        NotifService svc = NotifService.instance;
+        if (svc == null) return out;
+        try {
+            android.service.notification.StatusBarNotification[] all = svc.getActiveNotifications();
+            if (all == null) return out;
+            for (android.service.notification.StatusBarNotification sbn : all) {
+                if (!sbn.isClearable() || getPackageName().equals(sbn.getPackageName())) continue;
+                if ((sbn.getNotification().flags & android.app.Notification.FLAG_GROUP_SUMMARY) != 0) continue;
+                out.merge(sbn.getPackageName(), 1, Integer::sum);
+            }
+        } catch (RuntimeException ignored) { }
+        return out;
+    }
+
     @Override
     public void onTabletDismiss() {
         if (!(currentPage instanceof NotifList.Item)) return;
@@ -426,6 +443,9 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
         currentPageId = pageId(currentPage);
         diagonal.setPager(pages.size(), tabletPage);
         diagonal.setTabletDismissable(currentPage instanceof NotifList.Item);
+        InfoHub.Media playing = info.media != null && info.media.playing ? info.media : null;
+        diagonal.setPlayingPackage(playing != null ? playing.pkg : null);
+        diagonal.setNotificationCounts(notificationCounts());
 
         String notifLine = null;
         InfoHub.Notif n = info.notif;
