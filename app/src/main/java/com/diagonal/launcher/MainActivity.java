@@ -452,11 +452,23 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
         InfoHub.Media nowPlaying = info.media != null && info.media.playing ? info.media : null;
         diagonal.setPlayingPackage(nowPlaying != null ? nowPlaying.pkg : null);
         // album theme: while music plays, all stripes take the cover's colour
+        // Track changes and short pauses between songs must not flash the theme off and on:
+        // keep the current colours until the new cover's colour is known, then glide straight to it.
+        boolean albumOn = prefs.getBoolean(KEY_ALBUM_THEME, false);
         Integer cover = nowPlaying != null && nowPlaying.art != null ? artColors.get(nowPlaying.art) : null;
-        if (prefs.getBoolean(KEY_ALBUM_THEME, false) && cover != null && cover != 0xFF26262E) {
+        if (nowPlaying != null && nowPlaying.art != null && cover == null) artColor(nowPlaying.art);
+        long nowT = android.os.SystemClock.elapsedRealtime();
+        if (albumOn && cover != null && cover != 0xFF26262E) {
+            albumSeenAt = nowT;
             diagonal.setAlbumTheme(cover, ColorExtractor.textColorFor(cover));
+        } else if (albumOn && albumSeenAt > 0 && (nowPlaying != null || nowT - albumSeenAt < 4000)) {
+            // new cover still being analysed, or a gap between tracks: hold the colours
+            if (nowPlaying == null) {
+                main.removeCallbacks(albumOff);
+                main.postDelayed(albumOff, 4100 - (nowT - albumSeenAt));
+            }
         } else {
-            if (nowPlaying != null && nowPlaying.art != null && cover == null) artColor(nowPlaying.art);
+            albumSeenAt = 0;
             diagonal.setAlbumTheme(0, 0);
         }
         diagonal.setNotificationCounts(notificationCounts());
@@ -501,6 +513,9 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
         if (panels.quick.level() == 2) panels.refreshNotifications();
         maybeShowBanner();
     }
+
+    private long albumSeenAt;
+    private final Runnable albumOff = this::updateInfoStripe;
 
     private Intent batCache;
     private long batCacheAt;
@@ -1084,12 +1099,33 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
             {0xFF0B0B0B, 0xFFFF3B30},   // black & red
     };
 
+    /** Freeze the current picture on top and fade it out, so a theme change glides instead of jumping. */
+    private void crossFadeDesktop() {
+        try {
+            if (diagonal.getWidth() == 0 || !(diagonal.getParent() instanceof android.view.ViewGroup)) return;
+            Bitmap snap = Bitmap.createBitmap(diagonal.getWidth(), diagonal.getHeight(), Bitmap.Config.ARGB_8888);
+            diagonal.draw(new android.graphics.Canvas(snap));
+            android.view.ViewGroup parent = (android.view.ViewGroup) diagonal.getParent();
+            android.widget.ImageView cover = new android.widget.ImageView(this);
+            cover.setImageBitmap(snap);
+            parent.addView(cover, parent.indexOfChild(diagonal) + 1,
+                    new android.view.ViewGroup.LayoutParams(diagonal.getWidth(), diagonal.getHeight()));
+            cover.setX(diagonal.getX());
+            cover.setY(diagonal.getY());
+            cover.animate().alpha(0f).setDuration(600).withEndAction(() -> {
+                parent.removeView(cover);
+                snap.recycle();
+            }).start();
+        } catch (RuntimeException | OutOfMemoryError ignored) { }
+    }
+
     void chooseTheme() {
         String[] names = getResources().getStringArray(R.array.themes);
         shownDialog = dialog().setTitle(R.string.theme)
                 .setSingleChoiceItems(names, prefs.getInt(KEY_THEME, 0), (d, which) -> {
                     prefs.edit().putInt(KEY_THEME, which).apply();
                     d.dismiss();
+                    crossFadeDesktop();
                     rearrange(false);
                     diagonal.invalidate();
                 })

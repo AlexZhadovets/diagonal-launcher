@@ -391,7 +391,7 @@ public class DiagonalView extends View {
         if (bg != 0) { ovGlyph = AppEntry.glyphFilter(fg); ovDuo = AppEntry.duoFilter(bg, fg); }
         if (ovAnim != null) ovAnim.cancel();
         ovAnim = android.animation.ValueAnimator.ofFloat(0f, 1f);
-        ovAnim.setDuration(700);
+        ovAnim.setDuration(900);
         ovAnim.setInterpolator(new android.view.animation.DecelerateInterpolator());
         ovAnim.addUpdateListener(an -> {
             float t = (float) an.getAnimatedValue();
