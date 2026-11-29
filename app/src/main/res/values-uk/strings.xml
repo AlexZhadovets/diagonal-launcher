@@ -107,4 +107,9 @@
         <item>Чорно-червона</item>
     </string-array>
     <string name="set_toggles">Свайпи та вигляд</string>
+    <string name="state_on">Увімкнено</string>
+    <string name="state_off">Вимкнено</string>
+    <string name="net_none">Немає з’єднання</string>
+    <string name="net_mobile">Мобільні дані</string>
+    <string name="net_other">Підключено</string>
 </resources>

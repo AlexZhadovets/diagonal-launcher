@@ -107,4 +107,9 @@
         <item>Black &amp; red</item>
     </string-array>
     <string name="set_toggles">Swipes &amp; look</string>
+    <string name="state_on">On</string>
+    <string name="state_off">Off</string>
+    <string name="net_none">No connection</string>
+    <string name="net_mobile">Mobile data</string>
+    <string name="net_other">Connected</string>
 </resources>

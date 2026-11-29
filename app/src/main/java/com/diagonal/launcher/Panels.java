@@ -364,6 +364,8 @@ final class Panels {
                 Icons.AIRPLANE, Icons.CAMERA, Icons.SHADE, Icons.SETTINGS};
         List<QuickPanel.Tile> all = new ArrayList<>();
         for (int i = 0; i < names.length; i++) all.add(new QuickPanel.Tile(i, icons[i], names[i]));
+        all.get(T_NET).wide = true;   // big tiles on top, with the network / device name
+        all.get(T_BT).wide = true;
         // user order (long-press a tile, tap another to swap)
         for (String s : prefs.getString(KEY_TILE_ORDER, "").split(",")) {
             try {
@@ -375,6 +377,30 @@ final class Panels {
         quick.setTiles(tiles);
     }
 
+    /** Name of a connected Bluetooth device (needs "Nearby devices" on Android 12+), or null. */
+    private String connectedBluetooth(BluetoothAdapter a) {
+        if (Build.VERSION.SDK_INT >= 31) {
+            if (act.checkSelfPermission(android.Manifest.permission.BLUETOOTH_CONNECT)
+                    != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                if (!prefs.getBoolean("bt_asked", false) && quick.level() == 2) {
+                    prefs.edit().putBoolean("bt_asked", true).apply();
+                    act.requestPermissions(new String[]{android.Manifest.permission.BLUETOOTH_CONNECT}, 41);
+                }
+                return null;
+            }
+        }
+        try {
+            for (android.bluetooth.BluetoothDevice d : a.getBondedDevices()) {
+                Object on = d.getClass().getMethod("isConnected").invoke(d);
+                if (Boolean.TRUE.equals(on)) {
+                    String n = d.getName();
+                    if (n != null && !n.isEmpty()) return n;
+                }
+            }
+        } catch (Throwable ignored) { }
+        return null;
+    }
+
     void refreshTiles() {
         for (QuickPanel.Tile t : tiles) {
             try {
@@ -383,6 +409,33 @@ final class Panels {
                         BluetoothManager bm = act.getSystemService(BluetoothManager.class);
                         BluetoothAdapter a = bm == null ? null : bm.getAdapter();
                         t.active = a != null && a.isEnabled();
+                        t.sub = act.getString(t.active ? R.string.state_on : R.string.state_off);
+                        if (t.active) {
+                            String dev = connectedBluetooth(a);
+                            if (dev != null) t.sub = dev;
+                        }
+                        break;
+                    }
+                    case T_NET: {
+                        android.net.ConnectivityManager cm = act.getSystemService(android.net.ConnectivityManager.class);
+                        android.net.NetworkCapabilities nc = cm == null ? null : cm.getNetworkCapabilities(cm.getActiveNetwork());
+                        t.active = nc != null;
+                        if (nc == null) t.sub = act.getString(R.string.net_none);
+                        else if (nc.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI)) {
+                            String ssid = null;
+                            try {
+                                WifiManager wm = act.getApplicationContext().getSystemService(WifiManager.class);
+                                ssid = wm.getConnectionInfo().getSSID();
+                            } catch (RuntimeException ignored) { }
+                            if (ssid != null) ssid = ssid.replace("\"", "");
+                            t.sub = ssid == null || ssid.isEmpty() || ssid.startsWith("<") ? "Wi-Fi" : ssid;
+                        } else if (nc.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR)) {
+                            String op = null;
+                            try {
+                                op = act.getSystemService(android.telephony.TelephonyManager.class).getNetworkOperatorName();
+                            } catch (RuntimeException ignored) { }
+                            t.sub = op == null || op.isEmpty() ? act.getString(R.string.net_mobile) : op;
+                        } else t.sub = act.getString(R.string.net_other);
                         break;
                     }
                     case T_WIFI: {

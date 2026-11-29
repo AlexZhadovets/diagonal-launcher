@@ -54,6 +54,9 @@ public class QuickPanel extends View {
         final int icon;
         String label;
         boolean active;
+        /** Big rounded tile in the header row (Internet, Bluetooth), with a second line. */
+        boolean wide;
+        String sub;
 
         Tile(int id, int icon, String label) {
             this.id = id;
@@ -66,7 +69,10 @@ public class QuickPanel extends View {
     public static final int LEVEL1_APPS = 2;    // kept for API compatibility; apps are no longer shown
     private static final int TEXT_ROWS = 3;
 
-    private final List<Tile> tiles = new ArrayList<>();
+    private final List<Tile> tiles = new ArrayList<>();      // regular round tiles (the grid)
+    private final List<Tile> wide = new ArrayList<>();       // big tiles in the header row
+    private final RectF[] wideBox = {new RectF(), new RectF()};
+    private float headerH;
     private final List<AppEntry> apps = new ArrayList<>();
     private final List<Row> rows = new ArrayList<>();
     private final RectF clearBox = new RectF();
@@ -127,7 +133,14 @@ public class QuickPanel extends View {
 
     public void setListener(Listener l) { listener = l; }
 
-    public void setTiles(List<Tile> list) { tiles.clear(); tiles.addAll(list); invalidate(); }
+    public void setTiles(List<Tile> list) {
+        tiles.clear(); wide.clear();
+        for (Tile t : list) (t.wide && wide.size() < 2 ? wide : tiles).add(t);
+        layoutCells();
+        invalidate();
+    }
+
+    private List<Tile> allTiles() { List<Tile> l = new ArrayList<>(wide); l.addAll(tiles); return l; }
 
     public void setApps(List<AppEntry> list) { apps.clear(); apps.addAll(list); invalidate(); }
 
@@ -210,10 +223,17 @@ public class QuickPanel extends View {
         cell = Math.min(w / 5.4f, 74 * dp);   // compact tiles, like a phone shade
         radius = cell * 0.30f;
         float pad = 6 * dp;
+        headerH = wide.isEmpty() ? 0f : cell * 0.92f;
+        // header: big tiles two cells wide; the one nearest the corner first
+        for (int i = 0; i < wide.size(); i++) {
+            float right = w - pad - 4 * dp - i * 2 * cell;
+            wideBox[i].set(right - 2 * cell + 8 * dp, topInset + pad, right, topInset + pad + headerH);
+        }
+        float gridTop = topInset + pad + (headerH > 0 ? headerH + 10 * dp : 0f);
         for (int row = 0; row < 4; row++) {
             for (int col = 0; col < 4; col++) {
                 float cx = w - pad - cell * (col + 0.5f);
-                float cy = topInset + pad + cell * (row + 0.5f) - 6 * dp;
+                float cy = gridTop + cell * (row + 0.5f) - 6 * dp;
                 cells.add(new float[]{cx, cy, (w - cx) + cy, Math.abs(row - col), row + col});
             }
         }
@@ -231,10 +251,16 @@ public class QuickPanel extends View {
     }
 
     /** Small triangle: 4 tiles + 2 apps (the apps sit in the two cells next to tile 4). */
-    private float smallLegs() { return legsFor(LEVEL1_TILES); }
+    private float smallLegs() {
+        float l = legsFor(level1Grid());
+        for (int i = 0; i < wide.size(); i++) l = Math.max(l, getWidth() - wideBox[i].left + wideBox[i].bottom + 12 * dp);
+        return l;
+    }
+
+    private int level1Grid() { return Math.max(0, Math.min(LEVEL1_TILES - wide.size(), tiles.size())); }
 
     private float tilesBottom() {
-        float bottom = topInset;
+        float bottom = topInset + headerH;
         for (int i = 0; i < tiles.size() && i < cells.size(); i++) {
             bottom = Math.max(bottom, cells.get(i)[1] + radius + 18 * dp);
         }
@@ -252,10 +278,15 @@ public class QuickPanel extends View {
     // ---- touch ------------------------------------------------------------
 
     private int tileAt(float x, float y) {
-        int visible = level == 2 ? tiles.size() : Math.min(LEVEL1_TILES, tiles.size());
+        int visible = level == 2 ? tiles.size() : level1Grid();
         for (int i = 0; i < visible && i < cells.size(); i++) {
             if (hit(cells.get(i), x, y)) return i;
         }
+        return -1;
+    }
+
+    private int wideAt(float x, float y) {
+        for (int i = 0; i < wide.size(); i++) if (wideBox[i].contains(x, y) && contains(x, y)) return i;
         return -1;
     }
 
@@ -283,6 +314,14 @@ public class QuickPanel extends View {
         }
         int a = appAt(x, y);
         if (a >= 0) { listener.onApp(apps.get(a)); return; }
+        int wi = wideAt(x, y);
+        if (wi >= 0) {
+            swapFrom = -1;
+            performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+            listener.onTile(wide.get(wi));
+            invalidate();
+            return;
+        }
         int i = tileAt(x, y);
         if (i < 0) { swapFrom = -1; invalidate(); return; }
         if (swapFrom >= 0) {
@@ -291,7 +330,7 @@ public class QuickPanel extends View {
                 tiles.set(swapFrom, tiles.get(i));
                 tiles.set(i, t);
                 performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
-                listener.onTilesReordered(new ArrayList<>(tiles));
+                listener.onTilesReordered(allTiles());
             }
             swapFrom = -1;
             invalidate();
@@ -362,8 +401,9 @@ public class QuickPanel extends View {
         canvas.drawPath(tri, bg);
         canvas.drawLine(w - legs, 0, w, legs, edge);
         if (level == 2) drawHeader(canvas, w);
+        for (int i = 0; i < wide.size(); i++) drawWide(canvas, wide.get(i), wideBox[i], w);
 
-        int visible = level == 1 ? Math.min(LEVEL1_TILES, tiles.size()) : tiles.size();
+        int visible = level == 1 ? level1Grid() : tiles.size();
         for (int i = 0; i < visible && i < cells.size(); i++) {
             float[] c = cells.get(i);
             if (c[2] + radius * 1.5f > legs) continue;          // not inside the triangle (yet)
@@ -377,6 +417,39 @@ public class QuickPanel extends View {
             canvas.drawText(l, 0, l.length(), c[0], c[1] + radius + 12 * dp, label);
         }
         if (onShapeChange != null) onShapeChange.run();
+    }
+
+    private final TextPaint wideTitle = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+    private final TextPaint wideSub = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+
+    /** A big rounded tile: icon, name and what it is connected to (network / Bluetooth device). */
+    private void drawWide(Canvas canvas, Tile t, RectF b, int w) {
+        if ((w - b.left) + b.bottom > legs + 2 * dp) return;          // not inside the triangle (yet)
+        float r = 22 * dp;
+        circle.setColor(t.active ? 0xFFFFFFFF : 0xFF2A2A31);
+        canvas.drawRoundRect(b, r, r, circle);
+        int ink = t.active ? 0xFF111111 : 0xFFFFFFFF;
+        float ic = Math.min(b.height() * 0.5f, 30 * dp);
+        float icx = b.left + 12 * dp + ic / 2, cy = b.centerY();
+        iconPaint.setColor(ink);
+        Icons.draw(canvas, t.icon, icx, cy, ic * 0.85f, iconPaint);
+        float tx = icx + ic / 2 + 8 * dp, avail = b.right - 10 * dp - tx;
+        if (avail < 20 * dp) return;
+        wideTitle.setColor(ink);
+        wideTitle.setTextSize(13.5f * dp);
+        wideTitle.setFakeBoldText(true);
+        wideSub.setColor(t.active ? 0xCC111111 : 0xB3FFFFFF);
+        wideSub.setTextSize(11.5f * dp);
+        String sub = t.sub == null ? "" : t.sub;
+        float gap = sub.isEmpty() ? 0f : 3 * dp;
+        float th = -wideTitle.ascent(), sh = sub.isEmpty() ? 0f : -wideSub.ascent();
+        float y0 = cy - (th + gap + sh) / 2f + th;
+        CharSequence a = TextUtils.ellipsize(t.label, wideTitle, avail, TextUtils.TruncateAt.END);
+        canvas.drawText(a, 0, a.length(), tx, y0, wideTitle);
+        if (!sub.isEmpty()) {
+            CharSequence s2 = TextUtils.ellipsize(sub, wideSub, avail, TextUtils.TruncateAt.END);
+            canvas.drawText(s2, 0, s2.length(), tx, y0 + gap + sh, wideSub);
+        }
     }
 
     /** Two apps in the free corners of the small triangle. */

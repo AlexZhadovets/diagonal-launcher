@@ -251,6 +251,7 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
         super.onRequestPermissionsResult(requestCode, permissions, results);
         if (requestCode == REQ_LOCATION) { info.resetWeather(); info.refresh(); }
         if (requestCode == REQ_CALENDAR) panels.refreshCalendar();
+        if (requestCode == 41) panels.refreshTiles();   // Bluetooth device names
     }
 
     @Override
