@@ -98,6 +98,7 @@ final class InfoHub {
     void start() {
         if (started) return;
         started = true;
+        resetBackoff();
         IntentFilter f = new IntentFilter(Intent.ACTION_TIME_TICK);
         f.addAction(Intent.ACTION_TIME_CHANGED);
         f.addAction(Intent.ACTION_TIMEZONE_CHANGED);
@@ -115,6 +116,7 @@ final class InfoHub {
         NotifService.onChange = null;
         main.removeCallbacks(expire);
         main.removeCallbacks(doRefresh);
+        refreshPending = false;
         unwatchSessions();
     }
 
@@ -209,7 +211,7 @@ final class InfoHub {
                 alertWait = 120_000L;
             } catch (Exception e) {
                 alertAt = System.currentTimeMillis();   // back off: 4, 8, 16 … 30 min while offline
-                alertWait = Math.min(alertWait * 2, 30 * 60_000L);
+                alertWait = Math.min(alertWait * 2, 5 * 60_000L);   // alerts matter: at most 5 min
                 return;
             } finally {
                 if (con != null) con.disconnect();
@@ -232,14 +234,24 @@ final class InfoHub {
     /** Coalesced: players and notification bursts fire many callbacks a second, one update is enough. */
     private final Runnable doRefresh = this::refreshNow;
 
-    void refresh() {
-        main.removeCallbacks(doRefresh);
+    private boolean refreshPending;
+
+    void refresh() {   // throttle (not debounce): a constant stream of callbacks still updates every 200 ms
+        if (refreshPending) return;
+        refreshPending = true;
         main.postDelayed(doRefresh, 200);
     }
 
-    private long alertWait = 120_000L, weatherRetry = 60_000L;
+    private volatile long alertWait = 120_000L, weatherRetry = 60_000L;
+
+    /** Network is back / launcher shown again: forget the offline back-off. */
+    void resetBackoff() {
+        if (alertWait > 120_000L) { alertWait = 120_000L; alertAt = 0; }
+        if (weatherRetry > 60_000L) { weatherRetry = 60_000L; weatherAt = 0; }
+    }
 
     private void refreshNow() {
+        refreshPending = false;
         if (!started) return;
         readMedia();
         readNotification();

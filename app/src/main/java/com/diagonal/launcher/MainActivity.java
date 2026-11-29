@@ -231,6 +231,7 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
     protected void onResume() {
         super.onResume();
         resumed = true;
+        batCache = null;   // fresh battery % after the screen was off
         quietOn();
         applySystemBars();
         loadApps();                    // usage times change while other apps run
@@ -452,7 +453,7 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
         diagonal.setPlayingPackage(nowPlaying != null ? nowPlaying.pkg : null);
         // album theme: while music plays, all stripes take the cover's colour
         Integer cover = nowPlaying != null && nowPlaying.art != null ? artColors.get(nowPlaying.art) : null;
-        if (prefs.getBoolean(KEY_ALBUM_THEME, true) && cover != null && cover != 0xFF26262E) {
+        if (prefs.getBoolean(KEY_ALBUM_THEME, false) && cover != null && cover != 0xFF26262E) {
             diagonal.setAlbumTheme(cover, ColorExtractor.textColorFor(cover));
         } else {
             if (nowPlaying != null && nowPlaying.art != null && cover == null) artColor(nowPlaying.art);
@@ -506,8 +507,8 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
 
     private void updateStatus() {
         int alert = "red".equals(info.alertLevel) ? 2 : "yellow".equals(info.alertLevel) ? 1 : 0;
-        long nowMs = android.os.SystemClock.uptimeMillis();
-        if (batCache == null || nowMs - batCacheAt > 60_000L) {   // sticky-broadcast IPC at most once a minute
+        long nowMs = android.os.SystemClock.elapsedRealtime();   // counts deep sleep too
+        if (batCache == null || nowMs - batCacheAt >= 50_000L) {   // sticky-broadcast IPC at most once a minute
             batCache = registerReceiver(null, new android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED));
             batCacheAt = nowMs;
         }
@@ -593,7 +594,7 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
                 getString(R.string.set_album_theme)};
         boolean[] checked = {prefs.getBoolean(KEY_HIDE_STATUS, true), prefs.getBoolean(KEY_LOCK_SNAPSHOT, false),
                 prefs.getBoolean(Panels.KEY_QUICK_ONE, false), prefs.getBoolean(Panels.KEY_WIDGETS_ONE, false),
-                prefs.getBoolean(Panels.KEY_SWAP_SWIPES, false), prefs.getBoolean(KEY_ALBUM_THEME, true)};
+                prefs.getBoolean(Panels.KEY_SWAP_SWIPES, false), prefs.getBoolean(KEY_ALBUM_THEME, false)};
         shownDialog = dialog().setTitle(R.string.set_toggles)
                 .setMultiChoiceItems(items, checked, (d, which, on) -> {
                     if (which == 0) { prefs.edit().putBoolean(KEY_HIDE_STATUS, on).apply(); applySystemBars(); }
