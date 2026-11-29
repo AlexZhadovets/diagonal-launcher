@@ -487,6 +487,9 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
         if (currentPage instanceof InfoHub.Media) {
             InfoHub.Media pm = (InfoHub.Media) currentPage;
             int c = artColor(pm.art);
+            // new cover still being analysed: keep the previous colour instead of flashing dark grey
+            if (c == 0xFF26262E && pm.art != null && lastCoverColor != 0) c = lastCoverColor;
+            else if (c != 0xFF26262E) lastCoverColor = c;
             Bitmap small = pm.art != null ? artSmall.get(pm.art) : null;
             // a new message only replaces the artist line for a moment; the colour stays
             diagonal.setInfo(pm.title, notifLine != null ? notifLine : pm.artist, small, c,
@@ -516,6 +519,7 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
     }
 
     private long albumSeenAt;
+    private int lastCoverColor;
     private final Runnable albumOff = this::updateInfoStripe;
 
     private Intent batCache;

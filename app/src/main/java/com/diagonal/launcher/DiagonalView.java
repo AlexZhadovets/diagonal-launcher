@@ -528,7 +528,10 @@ public class DiagonalView extends View {
     }
 
     private int currentInfoColor() {
-        return infoFade >= 1f ? infoColorTo : (int) argb.evaluate(infoFade, infoColorFrom, infoColorTo);
+        int c = infoFade >= 1f ? infoColorTo : (int) argb.evaluate(infoFade, infoColorFrom, infoColorTo);
+        // album theme on: the player follows the same colour animation as every other stripe
+        if (ovF > 0f && infoNow != null && infoNow.music) c = (int) argb.evaluate(ovF, c, ovBg);
+        return c;
     }
 
     private void drawInfoStripe(Canvas canvas, float s) {
