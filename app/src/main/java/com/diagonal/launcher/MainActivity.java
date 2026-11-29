@@ -414,7 +414,8 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
         artColors.put(art, 0xFF26262E);
         worker.execute(() -> {
             Bitmap sm = Bitmap.createScaledBitmap(art, 96, 96, true);
-            int col = ColorExtractor.analyze(sm).color;
+            int vib = ColorExtractor.vibrant(sm);
+            int col = vib != 0 ? vib : ColorExtractor.analyze(sm).color;   // colourful part, not the black background
             main.post(() -> {
                 if (artColors.size() > 20) { artColors.clear(); artSmall.clear(); }
                 artColors.put(art, col);

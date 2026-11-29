@@ -158,6 +158,40 @@ final class ColorExtractor {
         return ((Color.red(c) >> 4) << 8) | ((Color.green(c) >> 4) << 4) | (Color.blue(c) >> 4);
     }
 
+    /**
+     * The cover's most striking colour (album art): the hue family with the most saturated, not-too-dark
+     * pixels, rather than the dominant colour, which on most covers is a black or dark background.
+     * Returns 0 when the picture has no real colour (black-and-white covers).
+     */
+    static int vibrant(Bitmap bmp) {
+        int w = bmp.getWidth(), h = bmp.getHeight();
+        int[] px = new int[w * h];
+        bmp.getPixels(px, 0, w, 0, 0, w, h);
+        float[] hsv = new float[3];
+        float[] score = new float[12];
+        float[] sr = new float[12], sg = new float[12], sb = new float[12];
+        int[] cnt = new int[12];
+        for (int c : px) {
+            if (Color.alpha(c) < 200) continue;
+            Color.colorToHSV(c, hsv);
+            if (hsv[1] < 0.28f || hsv[2] < 0.22f) continue;     // greys, blacks
+            int b = Math.min(11, (int) (hsv[0] / 30f));
+            float wgt = hsv[1] * (0.4f + hsv[2]);
+            score[b] += wgt;
+            sr[b] += Color.red(c) * wgt; sg[b] += Color.green(c) * wgt; sb[b] += Color.blue(c) * wgt;
+            cnt[b]++;
+        }
+        int best = -1;
+        for (int b = 0; b < 12; b++) if (best < 0 || score[b] > score[best]) best = b;
+        if (best < 0 || cnt[best] < px.length * 0.03f) return 0;
+        int c = Color.rgb(Math.round(sr[best] / score[best]), Math.round(sg[best] / score[best]),
+                Math.round(sb[best] / score[best]));
+        Color.colorToHSV(c, hsv);
+        hsv[1] = Math.min(0.85f, Math.max(0.35f, hsv[1]));
+        hsv[2] = Math.min(0.92f, Math.max(0.50f, hsv[2]));   // never near-black
+        return Color.HSVToColor(hsv);
+    }
+
     static int dist(int a, int b) {
         return Math.abs(Color.red(a) - Color.red(b)) + Math.abs(Color.green(a) - Color.green(b))
                 + Math.abs(Color.blue(a) - Color.blue(b));
