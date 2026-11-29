@@ -112,4 +112,5 @@
     <string name="net_none">Немає з’єднання</string>
     <string name="net_mobile">Мобільні дані</string>
     <string name="net_other">Підключено</string>
+    <string name="set_album_theme">Під час музики фарбувати все в колір обкладинки</string>
 </resources>

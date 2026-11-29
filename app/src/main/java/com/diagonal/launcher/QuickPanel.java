@@ -368,13 +368,20 @@ public class QuickPanel extends View {
         float room = right - pad;
         if (room < 70 * dp) return;
         float top = topInset + 18 * dp;
-        java.util.Date now = new java.util.Date();
-        String time = android.text.format.DateFormat.getTimeFormat(getContext()).format(now);
-        String date = android.text.format.DateFormat.format("EEE, d MMM", now).toString();
-        android.os.BatteryManager bm = getContext().getSystemService(android.os.BatteryManager.class);
-        int pct = bm != null ? bm.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY) : -1;
+        long minute = System.currentTimeMillis() / 60_000L;
+        if (minute != headMinute || headTime == null) {      // text and battery: once a minute, not every frame
+            headMinute = minute;
+            java.util.Date now = new java.util.Date();
+            headTime = android.text.format.DateFormat.getTimeFormat(getContext()).format(now);
+            headDate = android.text.format.DateFormat.format("EEE, d MMM", now).toString();
+            android.os.BatteryManager bm = getContext().getSystemService(android.os.BatteryManager.class);
+            headPct = bm != null ? bm.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY) : -1;
+        }
+        String time = headTime, date = headDate;
+        int pct = headPct;
         clockPaint.setColor(0xFFFFFFFF);
-        clockPaint.setTypeface(android.graphics.Typeface.create("sans-serif-light", android.graphics.Typeface.NORMAL));
+        if (clockPaint.getTypeface() == null)
+            clockPaint.setTypeface(android.graphics.Typeface.create("sans-serif-light", android.graphics.Typeface.NORMAL));
         clockPaint.setTextSize(48 * dp);
         float tw = clockPaint.measureText(time);
         if (tw > room) clockPaint.setTextSize(48 * dp * room / tw);
@@ -386,8 +393,14 @@ public class QuickPanel extends View {
         y += 26 * dp;
         canvas.drawText(TextUtils.ellipsize(date, datePaint, room, TextUtils.TruncateAt.END).toString(), pad, y, datePaint);
         if (pct >= 0) { y += 22 * dp; canvas.drawText(pct + "%", pad, y, datePaint); }
-        postInvalidateDelayed(30_000);
+        removeCallbacks(headTick);
+        postDelayed(headTick, 60_000 - System.currentTimeMillis() % 60_000 + 200);
     }
+
+    private long headMinute = -1;
+    private String headTime, headDate;
+    private int headPct = -1;
+    private final Runnable headTick = () -> { if (level == 2) invalidate(); };
 
     @Override
     protected void onDraw(Canvas canvas) {

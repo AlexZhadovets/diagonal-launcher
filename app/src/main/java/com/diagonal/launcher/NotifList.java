@@ -92,7 +92,7 @@ public class NotifList extends ScrollView {
 
     void attachShape(QuickPanel q) { shape = q; }
 
-    void setTopOnScreen(float y) { topOnScreen = y; invalidate(); }
+    void setTopOnScreen(float y) { if (y == topOnScreen) return; topOnScreen = y; invalidate(); }
 
     // ---- clipping to the triangle --------------------------------------
 

@@ -298,9 +298,38 @@ public class DiagonalView extends View {
 
     // ---- drawing --------------------------------------------------------
 
+    // One pending redraw at a time: repeated delayed invalidates used to pile up into a 60 fps loop.
+    private final Runnable tick = this::invalidate;
+    private long tickAt = Long.MAX_VALUE;
+
+    private void scheduleTick(long ms) {
+        long at = android.os.SystemClock.uptimeMillis() + ms;
+        if (at >= tickAt && tickAt > android.os.SystemClock.uptimeMillis()) return;   // an earlier one is queued
+        removeCallbacks(tick);
+        if (getWindowVisibility() != VISIBLE) { tickAt = Long.MAX_VALUE; return; }
+        tickAt = at;
+        postDelayed(tick, ms);
+    }
+
+    @Override
+    protected void onWindowVisibilityChanged(int v) {
+        super.onWindowVisibilityChanged(v);
+        removeCallbacks(tick);
+        tickAt = Long.MAX_VALUE;
+        if (v == VISIBLE) invalidate();
+    }
+
+    @Override
+    protected void onDetachedFromWindow() {
+        removeCallbacks(tick);
+        super.onDetachedFromWindow();
+    }
+
     @Override
     protected void onDraw(Canvas canvas) {
-        canvas.drawColor(BG);
+        tickAt = Long.MAX_VALUE;   // this draw consumed any pending tick
+        removeCallbacks(tick);
+        canvas.drawColor(BG);   // the only full fill: the window background is off
         int n = items.size();
         if (n == 0) {
             canvas.drawText(emptyText, getWidth() / 2f, getHeight() / 2f, hintPaint);
@@ -341,7 +370,46 @@ public class DiagonalView extends View {
         canvas.restore();
     }
 
-    private int colorOf(AppEntry a) { return a.info ? infoColor : a.color; }
+    private int colorOf(AppEntry a) { return a.info ? infoColor : stripeColor(a); }
+
+    // ---- album theme: while music plays every stripe fades to the cover's colour ----
+
+    private float ovF;                       // 0 = own colours, 1 = album colours
+    private int ovBg, ovFg;                  // album colours shown right now
+    private int ovStartBg, ovStartFg, ovTargetBg, ovTargetFg;
+    private float ovStartF, ovTargetF;
+    private android.graphics.ColorFilter ovGlyph, ovDuo;
+    private android.animation.ValueAnimator ovAnim;
+
+    /** bg = 0 turns the album theme off. Changes are animated. */
+    public void setAlbumTheme(int bg, int fg) {
+        float tf = bg == 0 ? 0f : 1f;
+        if (bg == 0) { bg = ovBg; fg = ovFg; }
+        if (bg == ovTargetBg && fg == ovTargetFg && tf == ovTargetF) return;
+        ovStartBg = ovBg == 0 ? bg : ovBg; ovStartFg = ovFg == 0 ? fg : ovFg; ovStartF = ovF;
+        ovTargetBg = bg; ovTargetFg = fg; ovTargetF = tf;
+        if (bg != 0) { ovGlyph = AppEntry.glyphFilter(fg); ovDuo = AppEntry.duoFilter(bg, fg); }
+        if (ovAnim != null) ovAnim.cancel();
+        ovAnim = android.animation.ValueAnimator.ofFloat(0f, 1f);
+        ovAnim.setDuration(700);
+        ovAnim.setInterpolator(new android.view.animation.DecelerateInterpolator());
+        ovAnim.addUpdateListener(an -> {
+            float t = (float) an.getAnimatedValue();
+            ovBg = (int) argb.evaluate(t, ovStartBg, ovTargetBg);
+            ovFg = (int) argb.evaluate(t, ovStartFg, ovTargetFg);
+            ovF = ovStartF + (ovTargetF - ovStartF) * t;
+            invalidate();
+        });
+        ovAnim.start();
+    }
+
+    private int stripeColor(AppEntry a) {
+        return ovF <= 0f ? a.color : (int) argb.evaluate(ovF, a.color, ovBg);
+    }
+
+    private int stripeInk(AppEntry a) {
+        return ovF <= 0f ? a.textColor : (int) argb.evaluate(ovF, a.textColor, ovFg);
+    }
 
     // ---- centre stripe: clock / notification / music player -------------
 
@@ -492,7 +560,7 @@ public class DiagonalView extends View {
         drawStatus(canvas, s, tMin, tMax);
         drawPager(canvas, s, tMin, tMax);
         canvas.restore();
-        if (infoNow.music) postInvalidateDelayed(infoNow.playing ? 500 : 15000);   // progress bar + clock
+        if (infoNow.music) scheduleTick(infoNow.playing ? 1000 : 15000);   // progress bar + clock
     }
 
     /** Draws one look of the centre stripe in the rotated (reading) frame, centred on x = s. */
@@ -838,7 +906,7 @@ public class DiagonalView extends View {
             tmpRect.set(bx, base - h, bx + bw, base);
             canvas.drawRoundRect(tmpRect, bw / 2, bw / 2, eqPaint);
         }
-        postInvalidateDelayed(60);   // ~16 fps, only while something plays and the stripe is drawn
+        scheduleTick(90);   // ~11 fps, only while something plays and the stripe is drawn
     }
 
     private void drawBadge(Canvas canvas, float cx, float cy, int n, int stripe, int ink) {
@@ -859,7 +927,8 @@ public class DiagonalView extends View {
         float far = screenS() * 2f;
         // The stripe runs past both screen edges, so there are no empty corners.
         tmpRect.set(s - half, -far, s + half, far);
-        bandPaint.setColor(app.color);
+        int stripeC = stripeColor(app), ink = stripeInk(app);
+        bandPaint.setColor(stripeC);
         canvas.drawRect(tmpRect, bandPaint);
 
         // Icon + label go on the part of the centre line that is on screen.
@@ -872,7 +941,7 @@ public class DiagonalView extends View {
         float avail = length - 3 * iconGap - iconSize;
         float mid = (tMin + tMax) / 2f;
 
-        textPaint.setColor(app.textColor);
+        textPaint.setColor(ink);
         if (app.labelWidth < 0) app.labelWidth = textPaint.measureText(app.label);
         CharSequence label;
         float textW;
@@ -899,8 +968,17 @@ public class DiagonalView extends View {
         float x0 = s - groupW / 2f;
         iconRect.set(x0, mid - iconSize / 2f, x0 + iconSize, mid + iconSize / 2f);
         if (app.icon != null) {
-            iconPaint.setColorFilter(app.iconFilter());
-            canvas.drawBitmap(app.icon, null, iconRect, iconPaint);
+            if (ovF < 1f) {
+                iconPaint.setAlpha(Math.round(255 * (1f - ovF)));
+                iconPaint.setColorFilter(app.iconFilter());
+                canvas.drawBitmap(app.icon, null, iconRect, iconPaint);
+            }
+            if (ovF > 0f) {   // cross-fade into the album-coloured icon
+                iconPaint.setAlpha(Math.round(255 * ovF));
+                iconPaint.setColorFilter(app.glyph ? ovGlyph : ovDuo);
+                canvas.drawBitmap(app.icon, null, iconRect, iconPaint);
+            }
+            iconPaint.setAlpha(255);
             iconPaint.setColorFilter(null);
         }
         if (textW > 0) {
@@ -908,9 +986,9 @@ public class DiagonalView extends View {
         }
         String pkg = app.component.getPackageName();
         float rightEnd = s + mid - tMin;
-        if (pkg.equals(playingPkg)) drawEqualizer(canvas, Math.min(x0 + groupW + 12 * dp, rightEnd - 60 * dp), mid, app.textColor);
+        if (pkg.equals(playingPkg)) drawEqualizer(canvas, Math.min(x0 + groupW + 12 * dp, rightEnd - 60 * dp), mid, ink);
         Integer cnt = notifCounts.get(pkg);
-        if (cnt != null && cnt > 0) drawBadge(canvas, rightEnd - 16 * dp, mid, cnt, app.color, app.textColor);
+        if (cnt != null && cnt > 0) drawBadge(canvas, rightEnd - 16 * dp, mid, cnt, stripeC, ink);
         canvas.restore();
     }
 

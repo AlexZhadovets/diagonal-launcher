@@ -31,6 +31,7 @@ public class NotifService extends NotificationListenerService {
     @Override public void onListenerDisconnected() { instance = null; changed(); }
 
     @Override public void onNotificationPosted(StatusBarNotification sbn) {
+        if (sbn.getPackageName().equals(getPackageName())) return;   // our own: nothing to show
         StatusBarNotification prev = lastPosted;
         boolean silent = prev != null && prev.getKey().equals(sbn.getKey())
                 && (sbn.getNotification().flags & android.app.Notification.FLAG_ONLY_ALERT_ONCE) != 0;

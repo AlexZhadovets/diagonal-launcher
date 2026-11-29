@@ -112,4 +112,5 @@
     <string name="net_none">No connection</string>
     <string name="net_mobile">Mobile data</string>
     <string name="net_other">Connected</string>
+    <string name="set_album_theme">Colour everything like the album cover while music plays</string>
 </resources>

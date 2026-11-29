@@ -114,6 +114,7 @@ final class InfoHub {
         try { ctx.unregisterReceiver(tick); } catch (RuntimeException ignored) { }
         NotifService.onChange = null;
         main.removeCallbacks(expire);
+        main.removeCallbacks(doRefresh);
         unwatchSessions();
     }
 
@@ -205,8 +206,10 @@ final class InfoHub {
                     level = para.contains("Alert level: yellow") ? "yellow" : "red";
                     break;
                 }
+                alertWait = 120_000L;
             } catch (Exception e) {
-                alertAt = 0;   // retry soon
+                alertAt = System.currentTimeMillis();   // back off: 4, 8, 16 … 30 min while offline
+                alertWait = Math.min(alertWait * 2, 30 * 60_000L);
                 return;
             } finally {
                 if (con != null) con.disconnect();
@@ -226,12 +229,24 @@ final class InfoHub {
 
     private final Runnable expire = this::refresh;
 
+    /** Coalesced: players and notification bursts fire many callbacks a second, one update is enough. */
+    private final Runnable doRefresh = this::refreshNow;
+
     void refresh() {
+        main.removeCallbacks(doRefresh);
+        main.postDelayed(doRefresh, 200);
+    }
+
+    private long alertWait = 120_000L, weatherRetry = 60_000L;
+
+    private void refreshNow() {
+        if (!started) return;
         readMedia();
         readNotification();
         if (System.currentTimeMillis() - weatherAt > WEATHER_EVERY_MS) fetchWeather();
-        if (alertsEnabled() && System.currentTimeMillis() - alertAt > 120_000L) fetchAlerts();
-        if (!alertsEnabled()) alertLevel = null;
+        boolean alerts = alertsEnabled();
+        if (alerts && System.currentTimeMillis() - alertAt > alertWait) fetchAlerts();
+        if (!alerts) alertLevel = null;
         if (listener != null) listener.onInfoChanged();
     }
 
@@ -462,8 +477,11 @@ final class InfoHub {
                 long t = Math.round(cur.getDouble("temperature_2m"));
                 int code = cur.getInt("weather_code");
                 result = t + "° · " + describe(code);
+                weatherRetry = 60_000L;
             } catch (Exception e) {
-                weatherAt = 0; // try again next minute
+                // back off while offline: retry after 1, 2, 4 … 30 min
+                weatherAt = System.currentTimeMillis() - WEATHER_EVERY_MS + weatherRetry;
+                weatherRetry = Math.min(weatherRetry * 2, 30 * 60_000L);
             } finally {
                 if (con != null) con.disconnect();
             }

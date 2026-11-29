@@ -103,6 +103,7 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        getWindow().setBackgroundDrawable(null);   // the stripes cover the whole screen: no extra fill per frame
         prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
         launcherApps = getSystemService(LauncherApps.class);
         info = new InfoHub(this);
@@ -336,6 +337,7 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
         if (svc != null) {
             android.service.notification.StatusBarNotification[] all = null;
             try { all = svc.getActiveNotifications(); } catch (RuntimeException ignored) { }
+            lastActive = all;   // reused by notificationCounts(): one IPC per update
             if (all != null) {
                 List<android.service.notification.StatusBarNotification> list = new ArrayList<>();
                 for (android.service.notification.StatusBarNotification sbn : all) {
@@ -366,13 +368,15 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
     private Object currentPage;
     private Object currentPageId;   // keeps the same page when the list changes around it
 
+    private android.service.notification.StatusBarNotification[] lastActive;
+
     /** Clearable notifications per app (group summaries and Diagonal's own left out). */
     private Map<String, Integer> notificationCounts() {
         Map<String, Integer> out = new java.util.HashMap<>();
         NotifService svc = NotifService.instance;
         if (svc == null) return out;
         try {
-            android.service.notification.StatusBarNotification[] all = svc.getActiveNotifications();
+            android.service.notification.StatusBarNotification[] all = lastActive != null ? lastActive : svc.getActiveNotifications();
             if (all == null) return out;
             for (android.service.notification.StatusBarNotification sbn : all) {
                 if (!sbn.isClearable() || getPackageName().equals(sbn.getPackageName())) continue;
@@ -446,6 +450,14 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
         diagonal.setTabletDismissable(currentPage instanceof NotifList.Item);
         InfoHub.Media nowPlaying = info.media != null && info.media.playing ? info.media : null;
         diagonal.setPlayingPackage(nowPlaying != null ? nowPlaying.pkg : null);
+        // album theme: while music plays, all stripes take the cover's colour
+        Integer cover = nowPlaying != null && nowPlaying.art != null ? artColors.get(nowPlaying.art) : null;
+        if (prefs.getBoolean(KEY_ALBUM_THEME, true) && cover != null && cover != 0xFF26262E) {
+            diagonal.setAlbumTheme(cover, ColorExtractor.textColorFor(cover));
+        } else {
+            if (nowPlaying != null && nowPlaying.art != null && cover == null) artColor(nowPlaying.art);
+            diagonal.setAlbumTheme(0, 0);
+        }
         diagonal.setNotificationCounts(notificationCounts());
 
         String notifLine = null;
@@ -489,9 +501,17 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
         maybeShowBanner();
     }
 
+    private Intent batCache;
+    private long batCacheAt;
+
     private void updateStatus() {
         int alert = "red".equals(info.alertLevel) ? 2 : "yellow".equals(info.alertLevel) ? 1 : 0;
-        Intent bat = registerReceiver(null, new android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+        long nowMs = android.os.SystemClock.uptimeMillis();
+        if (batCache == null || nowMs - batCacheAt > 60_000L) {   // sticky-broadcast IPC at most once a minute
+            batCache = registerReceiver(null, new android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+            batCacheAt = nowMs;
+        }
+        Intent bat = batCache;
         int pct = -1;
         boolean chg = false;
         if (bat != null) {
@@ -569,10 +589,11 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
 
     private void showLauncherToggles() {
         String[] items = {getString(R.string.set_hide_status), getString(R.string.set_lock_snapshot),
-                getString(R.string.set_quick_one), getString(R.string.set_widgets_one), getString(R.string.set_swap_swipes)};
+                getString(R.string.set_quick_one), getString(R.string.set_widgets_one), getString(R.string.set_swap_swipes),
+                getString(R.string.set_album_theme)};
         boolean[] checked = {prefs.getBoolean(KEY_HIDE_STATUS, true), prefs.getBoolean(KEY_LOCK_SNAPSHOT, false),
                 prefs.getBoolean(Panels.KEY_QUICK_ONE, false), prefs.getBoolean(Panels.KEY_WIDGETS_ONE, false),
-                prefs.getBoolean(Panels.KEY_SWAP_SWIPES, false)};
+                prefs.getBoolean(Panels.KEY_SWAP_SWIPES, false), prefs.getBoolean(KEY_ALBUM_THEME, true)};
         shownDialog = dialog().setTitle(R.string.set_toggles)
                 .setMultiChoiceItems(items, checked, (d, which, on) -> {
                     if (which == 0) { prefs.edit().putBoolean(KEY_HIDE_STATUS, on).apply(); applySystemBars(); }
@@ -582,6 +603,7 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
                     else if (which == 2) prefs.edit().putBoolean(Panels.KEY_QUICK_ONE, on).apply();
                     else if (which == 3) prefs.edit().putBoolean(Panels.KEY_WIDGETS_ONE, on).apply();
                     else if (which == 4) prefs.edit().putBoolean(Panels.KEY_SWAP_SWIPES, on).apply();
+                    else if (which == 5) { prefs.edit().putBoolean(KEY_ALBUM_THEME, on).apply(); updateInfoStripe(); }
                 })
                 .setPositiveButton(android.R.string.ok, null)
                 .show();
@@ -1049,6 +1071,7 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
 
     static final String KEY_QUIET = "quiet_popups";
     static final String KEY_THEME = "theme";
+    static final String KEY_ALBUM_THEME = "album_theme";
     /** {stripe colour, ink colour}; index 0 = the apps' own colours. */
     static final int[][] THEMES = {
             {0, 0},

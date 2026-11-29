@@ -30,8 +30,16 @@ final class AppEntry {
     static void setTheme(int bg, int fg) {
         themeBg = bg; themeFg = fg;
         if (bg == 0) { themeGlyph = null; themeDuo = null; return; }
-        themeGlyph = new android.graphics.PorterDuffColorFilter(fg, android.graphics.PorterDuff.Mode.SRC_IN);
-        // detailed icons: brightness mapped from the background colour (dark) to the ink colour (light)
+        themeGlyph = glyphFilter(fg);
+        themeDuo = duoFilter(bg, fg);
+    }
+
+    static android.graphics.ColorFilter glyphFilter(int fg) {
+        return new android.graphics.PorterDuffColorFilter(fg, android.graphics.PorterDuff.Mode.SRC_IN);
+    }
+
+    /** Detailed icons: brightness mapped from the background colour (dark) to the ink colour (light). */
+    static android.graphics.ColorFilter duoFilter(int bg, int fg) {
         float[] m = new float[20];
         int[] b = {(bg >> 16) & 255, (bg >> 8) & 255, bg & 255};
         int[] f = {(fg >> 16) & 255, (fg >> 8) & 255, fg & 255};
@@ -40,7 +48,7 @@ final class AppEntry {
             m[c * 5] = 0.299f * k; m[c * 5 + 1] = 0.587f * k; m[c * 5 + 2] = 0.114f * k; m[c * 5 + 4] = b[c];
         }
         m[18] = 1f;
-        themeDuo = new android.graphics.ColorMatrixColorFilter(m);
+        return new android.graphics.ColorMatrixColorFilter(m);
     }
 
     /** Colour filter for drawing the icon (glyphs follow the text colour). */
