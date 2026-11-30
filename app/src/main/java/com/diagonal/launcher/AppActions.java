@@ -112,7 +112,7 @@ final class AppActions {
         new Action("com.miui.gallery", "All photos", "Усі фото", VIEW, IMAGES, IMAGE_DIR, null, null, B, MED),                      // MED
 
         // ================= Google apps =================
-        new Action("com.google.android.apps.maps", "Drive home", "Додому", VIEW, "google.navigation:q=Home", null, null, null, B, MED),         // MED (relies on saved "Home")
+        new Action("com.google.android.apps.maps", "Search", "Пошук", VIEW, "geo:0,0?q=", null, null, null, B, MED),         // MED: opens the map ready for a search ("Home" as text could pick a random place)
         new Action("com.google.android.youtube", "Subscriptions", "Підписки", VIEW, "https://www.youtube.com/feed/subscriptions", null, null, null, B, HI), // HI
         new Action("com.google.android.apps.youtube.music", "Play music", "Грати музику", PLAY_FROM_SEARCH, null, null, Q, "", B, MED),         // MED
         new Action("com.google.android.gm", "Compose", "Новий лист", SENDTO, "mailto:", null, null, null, B, HI),                                // HI

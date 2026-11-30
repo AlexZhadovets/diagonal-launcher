@@ -21,7 +21,8 @@ final class SplashView extends View {
     private static final float[][] STROKES = {
             {22, 58, 50, 26}, {30, 74, 70, 30}, {44, 82, 82, 40}, {62, 84, 86, 58}};
     private static final int[] COLORS = {0xFFFF5A5F, 0xFFFFC83D, 0xFF3DDC84, 0xFF4FA3FF};
-    private static final long MIN_MS = 1050, MAX_MS = 3500;
+    private static final long MAX_MS = 3500;
+    private final long minMs;   // full intro on first run; later cold starts leave as soon as apps are in
 
     private final Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint word = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -30,8 +31,9 @@ final class SplashView extends View {
     private boolean ready, leaving;
     private Runnable onDone;
 
-    SplashView(Context c) {
+    SplashView(Context c, boolean firstRun) {
         super(c);
+        minMs = firstRun ? 1050 : 300;
         float dp = getResources().getDisplayMetrics().density;
         stroke.setStyle(Paint.Style.STROKE);
         stroke.setStrokeCap(Paint.Cap.ROUND);
@@ -49,7 +51,7 @@ final class SplashView extends View {
     /** The apps are loaded: leave as soon as the intro has played. */
     void ready() {
         ready = true;
-        long left = MIN_MS - (SystemClock.uptimeMillis() - start);
+        long left = minMs - (SystemClock.uptimeMillis() - start);
         if (left > 0) postDelayed(this::maybeLeave, left); else maybeLeave();
     }
 

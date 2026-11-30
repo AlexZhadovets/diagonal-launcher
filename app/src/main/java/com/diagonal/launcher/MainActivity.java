@@ -197,7 +197,7 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
         watchInstalls();
         diagonal.setNewLabel(getString(R.string.new_app));
         if (savedInstanceState == null) {
-            splash = new SplashView(this);
+            splash = new SplashView(this, !prefs.getBoolean("tour_done", false));
             root.addView(splash, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT,
                     FrameLayout.LayoutParams.MATCH_PARENT));
             splash.setOnDone(() -> { splash = null; afterSplash(); });
@@ -263,6 +263,7 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
     // ---- apps being installed: a stripe that fills up ----
 
     private final List<AppEntry> installingApps = new ArrayList<>();
+    private long selfInstalledAt;
     private android.content.pm.PackageInstaller.SessionCallback installCb;
 
     private void watchInstalls() {
@@ -297,7 +298,10 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
         try {
             for (android.content.pm.PackageInstaller.SessionInfo si : launcherApps.getAllPackageInstallerSessions()) {
                 String pkg = si.getAppPackageName();
-                if (pkg == null || installed.contains(pkg) || si.getAppLabel() == null) continue;   // updates: no stripe
+                if (pkg == null || installed.contains(pkg) || si.getAppLabel() == null || !si.isActive()) continue;
+                if (!Process.myUserHandle().equals(si.getUser())) continue;
+                try { getPackageManager().getPackageInfo(pkg, 0); continue; }   // an update: no stripe
+                catch (android.content.pm.PackageManager.NameNotFoundException fresh) { /* a new app */ }
                 AppEntry old = null;
                 for (AppEntry a : installingApps) if (a.component.getPackageName().equals(pkg)) old = a;
                 AppEntry e = old;
@@ -524,6 +528,7 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
     public boolean onAppSwipe(AppEntry app) {
         String pkg = app.component.getPackageName();
         Intent i = AppActions.resolve(getPackageManager(), pkg);
+        app.fresh = false;
         if (i != null) {
             try {
                 startActivity(i);
@@ -1762,8 +1767,12 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
         alphaSide.sort((a, b) -> collator.compare(a.label, b.label));
         alphaSide.addAll(0, installingApps);         // apps being installed: right next to home
         long nowMs = System.currentTimeMillis();
+        if (selfInstalledAt == 0) {
+            try { selfInstalledAt = getPackageManager().getPackageInfo(getPackageName(), 0).firstInstallTime; }
+            catch (Exception e) { selfInstalledAt = nowMs; }
+        }
         for (AppEntry a : apps) {
-            a.fresh = a.installedAt > 0 && nowMs - a.installedAt < 2 * 24 * 3600_000L
+            a.fresh = a.installedAt > selfInstalledAt && nowMs - a.installedAt < 2 * 24 * 3600_000L
                     && prefs.getInt(KEY_LAUNCH_PREFIX + a.component.getPackageName(), 0) == 0;
         }
 

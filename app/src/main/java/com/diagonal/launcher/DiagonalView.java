@@ -94,7 +94,13 @@ public class DiagonalView extends View {
     private boolean pendingCenter = true;
     private boolean wasFlinging;
     private boolean downOnTablet, downOnTabletAny;
-    private AppEntry downIconApp;   // touch started on this app's icon/label
+    private AppEntry downIconApp;   // touch started on this app's icon
+
+    /** Really along the stripe (±22°), not a plain left/right swipe that opens a panel. */
+    private boolean strictAlong(MotionEvent e) {
+        float tx = e.getX() - downX, ty = e.getY() - downY;
+        return Math.abs(tx - ty) > Math.abs(tx + ty) * 2.4f;
+    }
     private boolean tabletDismissable;
     private float dismissDrag;          // ≥ 0: how far the notification is pushed down
 
@@ -945,6 +951,7 @@ public class DiagonalView extends View {
     }
 
     private void drawStripe(Canvas canvas, AppEntry app, float s) {
+        app.hitT0 = app.hitT1 = Float.NaN;   // no icon drawn (yet): no "swipe from the icon"
         float half = band / 2f;
         float far = screenS() * 2f;
         // The stripe runs past both screen edges, so there are no empty corners.
@@ -1035,7 +1042,7 @@ public class DiagonalView extends View {
             float along = ((e.getX() - downX) - (e.getY() - downY)) * INV_SQRT2; // + = towards top-right
             if (Math.abs(along) >= cornerMin && listener != null) {
                 if (downOnTablet) listener.onTabletSwipe(along > 0 ? 1 : -1);   // page the tablet
-                else if (downIconApp != null && listener.onAppSwipe(downIconApp)) {
+                else if (downIconApp != null && strictAlong(e) && listener.onAppSwipe(downIconApp)) {
                     performHapticFeedback(android.view.HapticFeedbackConstants.CONFIRM);
                     int fi = items.indexOf(downIconApp);
                     if (fi >= 0) {
@@ -1104,8 +1111,9 @@ public class DiagonalView extends View {
             downIconApp = null;
             if (di >= 0 && !items.get(di).info && !items.get(di).installing()) {
                 AppEntry a = items.get(di);
-                float t = (downY - downX) * INV_SQRT2, slack = 18 * dp;
-                if (t >= a.hitT0 - slack && t <= a.hitT1 + slack) downIconApp = a;
+                float t = (downY - downX) * INV_SQRT2, slack = 10 * dp;
+                // the icon itself only (it sits at the hitT1 end), not the whole label
+                if (t >= a.hitT1 - iconSize - slack && t <= a.hitT1 + slack) downIconApp = a;
             }
             downOnTablet = downOnTabletAny && pageCount > 1;
             return true;
