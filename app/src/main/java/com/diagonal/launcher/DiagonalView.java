@@ -45,6 +45,8 @@ public class DiagonalView extends View {
         void onTabletDismiss();
         /** Swipe along the stripes: +1 towards the top-right, −1 towards the bottom-left. */
         void onCornerSwipe(int direction);
+        /** Swipe along the stripe that started on an app's icon/label: its quick action. True if handled. */
+        boolean onAppSwipe(AppEntry app);
     }
 
     public static final int VISIBLE = 5;
@@ -92,6 +94,7 @@ public class DiagonalView extends View {
     private boolean pendingCenter = true;
     private boolean wasFlinging;
     private boolean downOnTablet, downOnTabletAny;
+    private AppEntry downIconApp;   // touch started on this app's icon/label
     private boolean tabletDismissable;
     private float dismissDrag;          // ≥ 0: how far the notification is pushed down
 
@@ -912,6 +915,22 @@ public class DiagonalView extends View {
         scheduleTick(90);   // ~11 fps, only while something plays and the stripe is drawn
     }
 
+    private String newLabel = "NEW";
+    public void setNewLabel(String s) { newLabel = s; }
+
+    /** Small rounded label ending at `right` (install % or "new"). */
+    private void drawPill(Canvas canvas, float right, float cy, String t, int stripe, int ink) {
+        badgeText.setTextSize(10.5f * dp);
+        badgeText.setFakeBoldText(true);
+        badgeText.setTextAlign(Paint.Align.CENTER);
+        float tw = badgeText.measureText(t), h = 9 * dp, w = tw + 12 * dp;
+        badgePaint.setColor(ink);
+        tmpRect.set(right - w, cy - h, right, cy + h);
+        canvas.drawRoundRect(tmpRect, h, h, badgePaint);
+        badgeText.setColor(stripe | 0xFF000000);
+        canvas.drawText(t, right - w / 2, cy - (badgeText.ascent() + badgeText.descent()) / 2, badgeText);
+    }
+
     private void drawBadge(Canvas canvas, float cx, float cy, int n, int stripe, int ink) {
         String t = n > 99 ? "99+" : String.valueOf(n);
         badgeText.setTextSize(11 * dp);
@@ -965,6 +984,15 @@ public class DiagonalView extends View {
             textW = app.ellWidth;
         }
         float groupW = iconSize + (textW > 0 ? iconGap + textW : 0f);
+        app.hitT0 = mid - groupW / 2f;
+        app.hitT1 = mid + groupW / 2f;
+        if (app.installing()) {
+            // the part not installed yet is darker; the filled part grows from the stripe's start
+            float len = tMax - tMin, edgeT = tMax - len * Math.min(1f, app.progress);
+            bandPaint.setColor(0x73000000);
+            tmpRect.set(s - half, -far, s + half, edgeT);
+            canvas.drawRect(tmpRect, bandPaint);
+        }
 
         canvas.save();
         canvas.rotate(-90f, s, mid);                 // text reads bottom-left → top-right
@@ -991,7 +1019,9 @@ public class DiagonalView extends View {
         float rightEnd = s + mid - tMin;
         if (pkg.equals(playingPkg)) drawEqualizer(canvas, Math.min(x0 + groupW + 12 * dp, rightEnd - 60 * dp), mid, ink);
         Integer cnt = notifCounts.get(pkg);
-        if (cnt != null && cnt > 0) drawBadge(canvas, rightEnd - 16 * dp, mid, cnt, stripeC, ink);
+        if (app.installing()) drawPill(canvas, rightEnd - 8 * dp, mid, Math.round(app.progress * 100) + "%", stripeC, ink);
+        else if (cnt != null && cnt > 0) drawBadge(canvas, rightEnd - 16 * dp, mid, cnt, stripeC, ink);
+        else if (app.fresh) drawPill(canvas, rightEnd - 8 * dp, mid, newLabel, stripeC, ink);
         canvas.restore();
     }
 
@@ -1005,6 +1035,16 @@ public class DiagonalView extends View {
             float along = ((e.getX() - downX) - (e.getY() - downY)) * INV_SQRT2; // + = towards top-right
             if (Math.abs(along) >= cornerMin && listener != null) {
                 if (downOnTablet) listener.onTabletSwipe(along > 0 ? 1 : -1);   // page the tablet
+                else if (downIconApp != null && listener.onAppSwipe(downIconApp)) {
+                    performHapticFeedback(android.view.HapticFeedbackConstants.CONFIRM);
+                    int fi = items.indexOf(downIconApp);
+                    if (fi >= 0) {
+                        flashKey = downIconApp.key;
+                        flashIndex = fi;
+                        flashStart = android.os.SystemClock.uptimeMillis();
+                        postInvalidateOnAnimation();
+                    }
+                }
                 else listener.onCornerSwipe(along > 0 ? 1 : -1);
             }
         }
@@ -1061,6 +1101,12 @@ public class DiagonalView extends View {
             touchMode = 0;
             int di = indexAt(downX, downY);
             downOnTabletAny = di >= 0 && items.get(di).info;
+            downIconApp = null;
+            if (di >= 0 && !items.get(di).info && !items.get(di).installing()) {
+                AppEntry a = items.get(di);
+                float t = (downY - downX) * INV_SQRT2, slack = 18 * dp;
+                if (t >= a.hitT0 - slack && t <= a.hitT1 + slack) downIconApp = a;
+            }
             downOnTablet = downOnTabletAny && pageCount > 1;
             return true;
         }

@@ -194,7 +194,139 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
         setContentView(root);
         getWindow().setBackgroundDrawable(null); // the view paints the background; avoid overdraw
         launcherApps.registerCallback(appsCallback, main);
+        watchInstalls();
+        diagonal.setNewLabel(getString(R.string.new_app));
+        if (savedInstanceState == null) {
+            splash = new SplashView(this);
+            root.addView(splash, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT));
+            splash.setOnDone(() -> { splash = null; afterSplash(); });
+        }
     }
+
+    // ---- first run: splash, gesture tour, "make Diagonal your home screen" ----
+
+    private SplashView splash;
+
+    private void afterSplash() {
+        if (!prefs.getBoolean("tour_done", false)) {
+            FrameLayout root = (FrameLayout) diagonal.getParent();
+            TourView tour = new TourView(this);
+            root.addView(tour, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT));
+            tour.setOnDone(() -> {
+                root.removeView(tour);
+                prefs.edit().putBoolean("tour_done", true).apply();
+                maybeAskDefaultHome();
+            });
+        } else maybeAskDefaultHome();
+    }
+
+    boolean isDefaultHome() {
+        if (Build.VERSION.SDK_INT >= 29) {
+            android.app.role.RoleManager rm = getSystemService(android.app.role.RoleManager.class);
+            if (rm != null) return rm.isRoleHeld(android.app.role.RoleManager.ROLE_HOME);
+        }
+        Intent home = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME);
+        android.content.pm.ResolveInfo ri = getPackageManager().resolveActivity(home, 0);
+        return ri != null && ri.activityInfo != null && getPackageName().equals(ri.activityInfo.packageName);
+    }
+
+    /** On the first launches (at most 3 times) offer to make Diagonal the home screen. */
+    private void maybeAskDefaultHome() {
+        if (isDefaultHome()) return;
+        int asked = prefs.getInt("home_asked", 0);
+        if (asked >= 3) return;
+        prefs.edit().putInt("home_asked", asked + 1).apply();
+        shownDialog = dialog().setTitle(R.string.make_home_title)
+                .setMessage(R.string.make_home_message)
+                .setPositiveButton(R.string.make_home_yes, (d, w) -> requestDefaultHome())
+                .setNegativeButton(R.string.make_home_later, null)
+                .show();
+    }
+
+    void requestDefaultHome() {
+        try {
+            if (Build.VERSION.SDK_INT >= 29) {
+                android.app.role.RoleManager rm = getSystemService(android.app.role.RoleManager.class);
+                if (rm != null && rm.isRoleAvailable(android.app.role.RoleManager.ROLE_HOME)) {
+                    startActivityForResult(rm.createRequestRoleIntent(android.app.role.RoleManager.ROLE_HOME), 51);
+                    return;
+                }
+            }
+            startActivity(new Intent(Settings.ACTION_HOME_SETTINGS));
+        } catch (RuntimeException e) {
+            try { startActivity(new Intent(Settings.ACTION_SETTINGS)); } catch (RuntimeException ignored) { }
+        }
+    }
+
+    // ---- apps being installed: a stripe that fills up ----
+
+    private final List<AppEntry> installingApps = new ArrayList<>();
+    private android.content.pm.PackageInstaller.SessionCallback installCb;
+
+    private void watchInstalls() {
+        if (Build.VERSION.SDK_INT < 29) return;
+        installCb = new android.content.pm.PackageInstaller.SessionCallback() {
+            @Override public void onCreated(int id) { refreshInstalls(); }
+            @Override public void onBadgingChanged(int id) { refreshInstalls(); }
+            @Override public void onActiveChanged(int id, boolean active) { refreshInstalls(); }
+            @Override public void onProgressChanged(int id, float progress) { refreshInstalls(); }
+            @Override public void onFinished(int id, boolean success) { refreshInstalls(); }
+        };
+        try {
+            launcherApps.registerPackageInstallerSessionCallback(getMainExecutor(), installCb);
+        } catch (RuntimeException ignored) { }
+        refreshInstalls();
+    }
+
+    private long installsAt;
+
+    private void refreshInstalls() {
+        if (Build.VERSION.SDK_INT < 29) return;
+        long now = android.os.SystemClock.uptimeMillis();
+        if (now - installsAt < 300) {   // progress fires very often: at most ~3 updates a second
+            main.removeCallbacks(installsLater);
+            main.postDelayed(installsLater, 300);
+            return;
+        }
+        installsAt = now;
+        List<AppEntry> next = new ArrayList<>();
+        Set<String> installed = new HashSet<>();
+        for (AppEntry a : allApps) installed.add(a.component.getPackageName());
+        try {
+            for (android.content.pm.PackageInstaller.SessionInfo si : launcherApps.getAllPackageInstallerSessions()) {
+                String pkg = si.getAppPackageName();
+                if (pkg == null || installed.contains(pkg) || si.getAppLabel() == null) continue;   // updates: no stripe
+                AppEntry old = null;
+                for (AppEntry a : installingApps) if (a.component.getPackageName().equals(pkg)) old = a;
+                AppEntry e = old;
+                if (e == null) {
+                    Bitmap icon = si.getAppIcon();
+                    int c = 0xFF3A3A44, ink = 0xFFFFFFFF;
+                    boolean glyph = false;
+                    if (icon != null) {
+                        try {
+                            ColorExtractor.Result r = ColorExtractor.analyze(icon);
+                            c = r.color; ink = r.textColor; glyph = r.isGlyph;
+                            if (r.glyph != null) icon = r.glyph;
+                        } catch (RuntimeException ignored) { }
+                    }
+                    e = new AppEntry(new ComponentName(pkg, "#installing"), String.valueOf(si.getAppLabel()), icon, c, ink);
+                    e.glyph = glyph;
+                }
+                e.progress = Math.max(0f, Math.min(1f, si.getProgress()));
+                next.add(e);
+            }
+        } catch (RuntimeException ignored) { }
+        boolean changed = next.size() != installingApps.size() || !installingApps.containsAll(next);
+        installingApps.clear();
+        installingApps.addAll(next);
+        if (changed) rearrange(false);
+        else diagonal.invalidate();
+    }
+
+    private final Runnable installsLater = this::refreshInstalls;
 
     @Override
     protected void onStart() {
@@ -386,6 +518,38 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
             }
         } catch (RuntimeException ignored) { }
         return out;
+    }
+
+    @Override
+    public boolean onAppSwipe(AppEntry app) {
+        String pkg = app.component.getPackageName();
+        Intent i = AppActions.resolve(getPackageManager(), pkg);
+        if (i != null) {
+            try {
+                startActivity(i);
+                prefs.edit().putInt(KEY_LAUNCH_PREFIX + pkg, prefs.getInt(KEY_LAUNCH_PREFIX + pkg, 0) + 1).apply();
+                return true;
+            } catch (RuntimeException ignored) { }
+        }
+        // no known action: the app's own first shortcut (what long-pressing its icon would offer)
+        try {
+            if (launcherApps.hasShortcutHostPermission()) {
+                LauncherApps.ShortcutQuery q = new LauncherApps.ShortcutQuery().setPackage(pkg)
+                        .setQueryFlags(LauncherApps.ShortcutQuery.FLAG_MATCH_MANIFEST | LauncherApps.ShortcutQuery.FLAG_MATCH_DYNAMIC);
+                List<android.content.pm.ShortcutInfo> got = launcherApps.getShortcuts(q, Process.myUserHandle());
+                android.content.pm.ShortcutInfo best = null;
+                if (got != null) for (android.content.pm.ShortcutInfo s : got) {
+                    if (!s.isEnabled()) continue;
+                    if (best == null || (s.isDeclaredInManifest() && !best.isDeclaredInManifest())
+                            || (s.isDeclaredInManifest() == best.isDeclaredInManifest() && s.getRank() < best.getRank())) best = s;
+                }
+                if (best != null) {
+                    launcherApps.startShortcut(pkg, best.getId(), null, null, Process.myUserHandle());
+                    return true;
+                }
+            }
+        } catch (RuntimeException ignored) { }
+        return false;
     }
 
     @Override
@@ -597,13 +761,21 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
                 getString(R.string.theme) + ": " + getResources().getStringArray(R.array.themes)[prefs.getInt(KEY_THEME, 0)],
                 getString(R.string.set_toggles),
                 getString(R.string.set_notif_access),
-                getString(R.string.alert_region)};
+                getString(R.string.alert_region),
+                getString(R.string.show_tour),
+                getString(isDefaultHome() ? R.string.home_is_default : R.string.make_home_title)};
         shownDialog = dialog().setTitle(R.string.app_name)
                 .setItems(rows, (d, which) -> {
                     if (which == 0) chooseTheme();
                     else if (which == 1) showLauncherToggles();
                     else if (which == 2) openNotificationAccess();
-                    else chooseAlertRegion();
+                    else if (which == 3) chooseAlertRegion();
+                    else if (which == 4) {
+                        panels.closeAll();
+                        prefs.edit().putBoolean("tour_done", false).apply();
+                        afterSplash();
+                    }
+                    else requestDefaultHome();
                 })
                 .show();
     }
@@ -722,6 +894,10 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
     @Override
     protected void onDestroy() {
         launcherApps.unregisterCallback(appsCallback);
+        if (installCb != null && Build.VERSION.SDK_INT >= 29) {
+            try { launcherApps.unregisterPackageInstallerSessionCallback(installCb); } catch (RuntimeException ignored) { }
+        }
+        main.removeCallbacks(installsLater);
         main.removeCallbacks(reload);
         panels.onDestroy();
         info.destroy();
@@ -964,7 +1140,9 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
 
     @Override
     public void onLaunch(AppEntry app, View source, Rect bounds) {
+        if (app.installing()) return;   // still being installed
         String pkg = app.component.getPackageName();
+        if (app.fresh) { app.fresh = false; diagonal.invalidate(); }
         prefs.edit().putInt(KEY_LAUNCH_PREFIX + pkg, prefs.getInt(KEY_LAUNCH_PREFIX + pkg, 0) + 1).apply();
         try {
             Bundle opts = ActivityOptions.makeScaleUpAnimation(source,
@@ -978,6 +1156,7 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
 
     @Override
     public void onLongPress(AppEntry app) {
+        if (app.installing()) return;
         float dp = getResources().getDisplayMetrics().density;
         int pad = Math.round(18 * dp);
         String[] fav = readFavorites();
@@ -1581,6 +1760,12 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
         List<AppEntry> alphaSide = new ArrayList<>();
         for (AppEntry a : apps) alphaSide.add(a);   // home apps stay findable in A–Z (not in "by usage")
         alphaSide.sort((a, b) -> collator.compare(a.label, b.label));
+        alphaSide.addAll(0, installingApps);         // apps being installed: right next to home
+        long nowMs = System.currentTimeMillis();
+        for (AppEntry a : apps) {
+            a.fresh = a.installedAt > 0 && nowMs - a.installedAt < 2 * 24 * 3600_000L
+                    && prefs.getInt(KEY_LAUNCH_PREFIX + a.component.getPackageName(), 0) == 0;
+        }
 
         List<AppEntry> all = new ArrayList<>(usageSide.size() + favs.size() + alphaSide.size());
         all.addAll(usageSide);
@@ -1630,6 +1815,8 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
                 if (recenter || usage.isEmpty()) usage = use;
                 rearrange(recenter);
                 panels.onAppsLoaded();
+                if (splash != null) splash.ready();
+                refreshInstalls();
             });
         });
     }
@@ -1657,6 +1844,7 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
                 ColorExtractor.Result r = ColorExtractor.analyze(icon);
                 AppEntry e = new AppEntry(cn, label, r.glyph, r.color, r.textColor);
                 e.glyph = r.isGlyph;
+                e.installedAt = info.getFirstInstallTime();
                 list.add(e);
             } catch (RuntimeException | OutOfMemoryError e) {
                 // Broken icon: still show the app, just without an icon.

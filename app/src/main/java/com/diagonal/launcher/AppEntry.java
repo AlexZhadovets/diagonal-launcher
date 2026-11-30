@@ -58,6 +58,16 @@ final class AppEntry {
         return textColor == 0xFFFFFFFF ? INK_WHITE : INK_DARK;
     }
 
+    /** Install progress 0..1 while the app is being installed (a placeholder stripe), else -1. */
+    float progress = -1f;
+    /** First install time (ms); recently installed apps get a "new" mark until first opened. */
+    long installedAt;
+    boolean fresh;
+    /** Where icon + label sit along the stripe (t range), for "swipe from the icon". */
+    float hitT0, hitT1;
+
+    boolean installing() { return progress >= 0f; }
+
     // Text-measurement cache used by DiagonalView (UI thread only).
     float labelWidth = -1f;
     CharSequence ellLabel;

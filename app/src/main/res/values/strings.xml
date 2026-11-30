@@ -113,4 +113,23 @@
     <string name="net_mobile">Mobile data</string>
     <string name="net_other">Connected</string>
     <string name="set_album_theme">Colour everything like the album cover while music plays</string>
+    <string name="new_app">NEW</string>
+    <string name="make_home_title">Make Diagonal your home screen</string>
+    <string name="make_home_message">Diagonal works best as the phone’s home screen: the Home button brings you back to the stripes. You can switch back any time with ↩.</string>
+    <string name="make_home_yes">Make it home</string>
+    <string name="make_home_later">Later</string>
+    <string name="home_is_default">Diagonal is your home screen ✓</string>
+    <string name="show_tour">Show the gesture tour again</string>
+    <string name="tour_scroll_t">Scroll the stripes</string>
+    <string name="tour_scroll">Swipe up and down (or across the stripes). One side is A–Z, the other your most used apps.</string>
+    <string name="tour_left_t">Swipe left</string>
+    <string name="tour_left">Quick settings and notifications slide out of the corner. Swipe again for the full panel.</string>
+    <string name="tour_right_t">Swipe right</string>
+    <string name="tour_right">Your widgets: player, weather, chats and more.</string>
+    <string name="tour_icon_t">Swipe from an icon</string>
+    <string name="tour_icon">Start on an app’s icon and swipe along its stripe to jump straight to its main action: a new message, navigation home, the camera…</string>
+    <string name="tour_hold_t">Press and hold</string>
+    <string name="tour_hold">Hold an app for its menu and colours. Hold the centre “tablet” to choose your four home apps.</string>
+    <string name="tour_next">Next</string>
+    <string name="tour_go">Let’s go</string>
 </resources>
