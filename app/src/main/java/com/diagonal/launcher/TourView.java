@@ -104,7 +104,20 @@ final class TourView extends View {
             case FROM_ICON: ax = cx - 90 * dp; ay = cy + 90 * dp; bx = cx + 90 * dp; by = cy - 90 * dp; break;
             default: ax = bx = cx; ay = by = cy; break;
         }
-        if (KIND[page] == FROM_ICON) {   // a little app icon where the swipe starts
+        if (KIND[page] == FROM_ICON) {   // double tap: two quick pulses on an app icon
+            float s = 22 * dp;
+            chip.setAlpha(140);
+            tmp.set(cx - s, cy - s, cx + s, cy + s);
+            canvas.save(); canvas.rotate(-45f, cx, cy); canvas.drawRoundRect(tmp, 10 * dp, 10 * dp, chip); canvas.restore();
+            boolean down = (t < 160) || (t > 330 && t < 490);
+            finger.setAlpha(235);
+            canvas.drawCircle(cx + 14 * dp, cy + 14 * dp, down ? 15 * dp : 18 * dp, finger);
+            if (t > 490 && t < 1100) {
+                float g = (t - 490) / 610f;
+                trail.setAlpha(Math.round(140 * (1f - g)));
+                canvas.drawCircle(cx, cy, 30 * dp + 40 * dp * g, trail);
+            }
+        } else if (false) {
             float s = 22 * dp;
             chip.setAlpha(140);
             tmp.set(ax - s, ay - s, ax + s, ay + s);
@@ -114,7 +127,9 @@ final class TourView extends View {
             canvas.restore();
         }
         float px = ax + (bx - ax) * f, py = ay + (by - ay) * f;
-        if (KIND[page] == HOLD) {
+        if (KIND[page] == FROM_ICON) {
+            // drawn above
+        } else if (KIND[page] == HOLD) {
             float ring = 26 * dp + 26 * dp * f;
             trail.setAlpha(Math.round(120 * (1f - f)));
             canvas.drawCircle(cx, cy, ring, trail);
@@ -122,8 +137,10 @@ final class TourView extends View {
             trail.setAlpha(Math.round(110 * alpha));
             canvas.drawLine(ax, ay, px, py, trail);
         }
-        finger.setAlpha(Math.round(235 * alpha));
-        canvas.drawCircle(px, py, 18 * dp, finger);
+        if (KIND[page] != FROM_ICON) {
+            finger.setAlpha(Math.round(235 * alpha));
+            canvas.drawCircle(px, py, 18 * dp, finger);
+        }
 
         // page dots + button
         float by2 = h - 120 * dp;

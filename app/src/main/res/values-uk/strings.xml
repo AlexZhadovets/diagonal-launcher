@@ -126,8 +126,8 @@
     <string name="tour_left">З кута виїжджають швидкі налаштування та сповіщення. Ще один свайп — повна панель.</string>
     <string name="tour_right_t">Свайп управо</string>
     <string name="tour_right">Ваші віджети: плеєр, погода, чати та інше.</string>
-    <string name="tour_icon_t">Свайп від іконки</string>
-    <string name="tour_icon">Почніть на іконці застосунку й проведіть уздовж смуги — відкриється його головна дія: нове повідомлення, маршрут додому, камера…</string>
+    <string name="tour_icon_t">Подвійний дотик</string>
+    <string name="tour_icon">Торкніться застосунку двічі — відкриється його головна дія: нове повідомлення, камера, баланс…</string>
     <string name="tour_hold_t">Затисніть</string>
     <string name="tour_hold">Затисніть застосунок — його меню й кольори. Затисніть «планшет» у центрі, щоб вибрати чотири головні застосунки.</string>
     <string name="tour_next">Далі</string>

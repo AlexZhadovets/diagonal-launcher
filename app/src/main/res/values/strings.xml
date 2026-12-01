@@ -126,8 +126,8 @@
     <string name="tour_left">Quick settings and notifications slide out of the corner. Swipe again for the full panel.</string>
     <string name="tour_right_t">Swipe right</string>
     <string name="tour_right">Your widgets: player, weather, chats and more.</string>
-    <string name="tour_icon_t">Swipe from an icon</string>
-    <string name="tour_icon">Start on an app’s icon and swipe along its stripe to jump straight to its main action: a new message, navigation home, the camera…</string>
+    <string name="tour_icon_t">Double tap an app</string>
+    <string name="tour_icon">Tap an app twice to jump straight to its main action: a new message, the camera, your balance…</string>
     <string name="tour_hold_t">Press and hold</string>
     <string name="tour_hold">Hold an app for its menu and colours. Hold the centre “tablet” to choose your four home apps.</string>
     <string name="tour_next">Next</string>

@@ -94,7 +94,10 @@ public class DiagonalView extends View {
     private boolean pendingCenter = true;
     private boolean wasFlinging;
     private boolean downOnTablet, downOnTabletAny;
-    private AppEntry downIconApp;   // touch started on this app's icon
+    private AppEntry downIconApp;   // (unused) swipe-from-icon was replaced by a double tap
+    private static final long DOUBLE_TAP_MS = 230;
+    private Runnable pendingTap;     // a single tap waits this long for a second one
+    private AppEntry pendingApp;
 
     /** Really along the stripe (±22°), not a plain left/right swipe that opens a panel. */
     private boolean strictAlong(MotionEvent e) {
@@ -167,6 +170,7 @@ public class DiagonalView extends View {
 
         scroller = new OverScroller(context);
         gestures = new GestureDetector(context, new Gestures());
+        gestures.setOnDoubleTapListener(null);   // double taps are counted by hand (quick action), every tap must reach onSingleTapUp
         setHapticFeedbackEnabled(true);
         android.util.DisplayMetrics m = getResources().getDisplayMetrics();
         computeSizes(m.widthPixels, m.heightPixels);
@@ -1109,7 +1113,7 @@ public class DiagonalView extends View {
             int di = indexAt(downX, downY);
             downOnTabletAny = di >= 0 && items.get(di).info;
             downIconApp = null;
-            if (di >= 0 && !items.get(di).info && !items.get(di).installing()) {
+            if (false && di >= 0 && !items.get(di).info && !items.get(di).installing()) {
                 AppEntry a = items.get(di);
                 float t = (downY - downX) * INV_SQRT2, slack = 10 * dp;
                 // the icon itself only (it sits at the hitT1 end), not the whole label
@@ -1171,7 +1175,28 @@ public class DiagonalView extends View {
             int r = Math.round(band / 2f);
             Rect bounds = new Rect(Math.round(e.getX()) - r, Math.round(e.getY()) - r,
                     Math.round(e.getX()) + r, Math.round(e.getY()) + r);
-            listener.onLaunch(items.get(i), DiagonalView.this, bounds);
+            AppEntry app = items.get(i);
+            if (pendingApp == app && pendingTap != null) {
+                // second tap on the same stripe: the app's quick action instead of opening it
+                removeCallbacks(pendingTap);
+                pendingTap = null;
+                pendingApp = null;
+                if (listener.onAppSwipe(app)) {
+                    performHapticFeedback(HapticFeedbackConstants.CONFIRM);
+                    flashKey = app.key; flashIndex = i;
+                    flashStart = android.os.SystemClock.uptimeMillis();
+                    postInvalidateOnAnimation();
+                } else listener.onLaunch(app, DiagonalView.this, bounds);
+                return true;
+            }
+            if (pendingTap != null) { removeCallbacks(pendingTap); pendingTap.run(); }   // other stripe: open the first now
+            pendingApp = app;
+            pendingTap = () -> {
+                pendingTap = null;
+                pendingApp = null;
+                if (listener != null) listener.onLaunch(app, DiagonalView.this, bounds);
+            };
+            postDelayed(pendingTap, DOUBLE_TAP_MS);
             return true;
         }
 
