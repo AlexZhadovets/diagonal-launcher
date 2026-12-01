@@ -132,4 +132,8 @@
     <string name="tour_hold">Hold an app for its menu and colours. Hold the centre “tablet” to choose your four home apps.</string>
     <string name="tour_next">Next</string>
     <string name="tour_go">Let’s go</string>
+    <string name="nav_title">Switch to gesture navigation?</string>
+    <string name="nav_message">Diagonal is built around swipes. Without the button bar at the bottom the stripes get the whole screen: swipe up from the bottom edge to go home, swipe from a side edge to go back.</string>
+    <string name="nav_yes">Open settings</string>
+    <string name="nav_where">Settings → System → Gestures → System navigation → Gesture navigation</string>
 </resources>

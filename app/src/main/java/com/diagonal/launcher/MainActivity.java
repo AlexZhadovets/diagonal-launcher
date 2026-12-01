@@ -234,15 +234,61 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
 
     /** On the first launches (at most 3 times) offer to make Diagonal the home screen. */
     private void maybeAskDefaultHome() {
-        if (isDefaultHome()) return;
+        if (isDefaultHome()) { maybeAskGestureNav(); return; }
         int asked = prefs.getInt("home_asked", 0);
-        if (asked >= 3) return;
+        if (asked >= 3) { maybeAskGestureNav(); return; }
         prefs.edit().putInt("home_asked", asked + 1).apply();
         shownDialog = dialog().setTitle(R.string.make_home_title)
                 .setMessage(R.string.make_home_message)
-                .setPositiveButton(R.string.make_home_yes, (d, w) -> requestDefaultHome())
+                .setPositiveButton(R.string.make_home_yes, (d, w) -> { askNavAfterHome = true; requestDefaultHome(); })
+                .setNegativeButton(R.string.make_home_later, (d, w) -> maybeAskGestureNav())
+                .setOnCancelListener(d -> maybeAskGestureNav())
+                .show();
+    }
+
+    private boolean askNavAfterHome;
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == 51 && askNavAfterHome) { askNavAfterHome = false; main.postDelayed(this::maybeAskGestureNav, 400); }
+    }
+
+    /** 0 = three buttons, 1 = two buttons, 2 = gestures, -1 = unknown. */
+    private int navigationMode() {
+        try { return Settings.Secure.getInt(getContentResolver(), "navigation_mode", -1); }
+        catch (RuntimeException e) { return -1; }
+    }
+
+    /** With the button bar at the bottom, offer (once) to switch the phone to gesture navigation. */
+    private void maybeAskGestureNav() {
+        if (Build.VERSION.SDK_INT < 29) return;
+        int mode = navigationMode();
+        if (mode != 0 && mode != 1) return;
+        if (prefs.getBoolean("nav_asked", false)) return;
+        prefs.edit().putBoolean("nav_asked", true).apply();
+        shownDialog = dialog().setTitle(R.string.nav_title)
+                .setMessage(R.string.nav_message)
+                .setPositiveButton(R.string.nav_yes, (d, w) -> openNavigationSettings())
                 .setNegativeButton(R.string.make_home_later, null)
                 .show();
+    }
+
+    void openNavigationSettings() {
+        Intent[] tries = {
+                new Intent("com.android.settings.NAVIGATION_MODE_SETTINGS"),
+                new Intent().setClassName("com.android.settings", "com.android.settings.Settings$SystemNavigationSettingsActivity"),
+                new Intent("android.settings.GESTURE_NAVIGATION_SETTINGS"),
+        };
+        for (Intent i : tries) {
+            try {
+                if (i.resolveActivity(getPackageManager()) == null) continue;
+                startActivity(i);
+                return;
+            } catch (RuntimeException ignored) { }
+        }
+        Toast.makeText(this, R.string.nav_where, Toast.LENGTH_LONG).show();
+        try { startActivity(new Intent(Settings.ACTION_SETTINGS)); } catch (RuntimeException ignored) { }
     }
 
     void requestDefaultHome() {

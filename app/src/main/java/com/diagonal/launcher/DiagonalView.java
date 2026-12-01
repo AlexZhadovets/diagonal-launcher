@@ -1150,7 +1150,9 @@ public class DiagonalView extends View {
         /** Along the stripes, or simply left/right: opens a corner panel (or pages the tablet). */
         private boolean panelSwipe(float tx, float ty) {
             float along = Math.abs(tx - ty), across = Math.abs(tx + ty);
-            return along > across * 2.4f || Math.abs(tx) > Math.abs(ty) * 1.3f;
+            if (along > across * 2.4f) return true;
+            // portrait: left/right opens the panels, up/down scrolls; landscape (tablets): the other way round
+            return getWidth() > getHeight() ? Math.abs(ty) > Math.abs(tx) * 1.3f : Math.abs(tx) > Math.abs(ty) * 1.3f;
         }
 
         @Override public boolean onFling(MotionEvent e1, MotionEvent e2, float vx, float vy) {
