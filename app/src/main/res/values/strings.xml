@@ -144,4 +144,7 @@
     <string name="backup_saved">Settings saved</string>
     <string name="backup_loaded">Settings restored</string>
     <string name="backup_failed">Could not read or write the file</string>
+    <string name="tour_down_t">Swipe down</string>
+    <string name="tour_up_t">Swipe up</string>
+    <string name="tour_scroll_land">Swipe left and right (or across the stripes). One side is A–Z, the other your most used apps.</string>
 </resources>

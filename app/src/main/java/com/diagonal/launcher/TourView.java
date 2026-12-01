@@ -82,11 +82,16 @@ final class TourView extends View {
 
         // text
         float y = h * 0.14f;
-        StaticLayout tl = StaticLayout.Builder.obtain(getContext().getString(TITLES[page]), 0,
-                getContext().getString(TITLES[page]).length(), title, (int) (w - 2 * pad)).build();
+        boolean land = w > h;   // tablets / landscape: up/down opens the panels, left/right scrolls
+        int titleRes = TITLES[page], textRes = TEXTS[page];
+        if (land && KIND[page] == LEFT) { titleRes = R.string.tour_down_t; }
+        if (land && KIND[page] == RIGHT) { titleRes = R.string.tour_up_t; }
+        if (land && KIND[page] == SCROLL) { textRes = R.string.tour_scroll_land; }
+        String tt = getContext().getString(titleRes);
+        StaticLayout tl = StaticLayout.Builder.obtain(tt, 0, tt.length(), title, (int) (w - 2 * pad)).build();
         canvas.save(); canvas.translate(pad, y); tl.draw(canvas); canvas.restore();
         y += tl.getHeight() + 10 * dp;
-        String bt = getContext().getString(TEXTS[page]);
+        String bt = getContext().getString(textRes);
         StaticLayout bl = StaticLayout.Builder.obtain(bt, 0, bt.length(), body, (int) (w - 2 * pad))
                 .setAlignment(Layout.Alignment.ALIGN_NORMAL).build();
         canvas.save(); canvas.translate(pad, y); bl.draw(canvas); canvas.restore();
@@ -98,9 +103,12 @@ final class TourView extends View {
         float alpha = t < 1100 ? 1f : Math.max(0f, 1f - (t - 1100) / 400f);
         float cx = w / 2f, cy = h * 0.56f, ax, ay, bx, by;
         switch (KIND[page]) {
-            case SCROLL: ax = cx; ay = cy + 120 * dp; bx = cx; by = cy - 120 * dp; break;
-            case LEFT: ax = cx + w * 0.3f; ay = cy; bx = cx - w * 0.3f; by = cy; break;
-            case RIGHT: ax = cx - w * 0.3f; ay = cy; bx = cx + w * 0.3f; by = cy; break;
+            case SCROLL: if (land) { ax = cx + 160 * dp; ay = cy; bx = cx - 160 * dp; by = cy; }
+                         else { ax = cx; ay = cy + 120 * dp; bx = cx; by = cy - 120 * dp; } break;
+            case LEFT: if (land) { ax = cx; ay = cy - h * 0.18f; bx = cx; by = cy + h * 0.18f; }
+                       else { ax = cx + w * 0.3f; ay = cy; bx = cx - w * 0.3f; by = cy; } break;
+            case RIGHT: if (land) { ax = cx; ay = cy + h * 0.18f; bx = cx; by = cy - h * 0.18f; }
+                        else { ax = cx - w * 0.3f; ay = cy; bx = cx + w * 0.3f; by = cy; } break;
             case FROM_ICON: ax = cx - 90 * dp; ay = cy + 90 * dp; bx = cx + 90 * dp; by = cy - 90 * dp; break;
             default: ax = bx = cx; ay = by = cy; break;
         }

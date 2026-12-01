@@ -144,4 +144,7 @@
     <string name="backup_saved">Налаштування збережено</string>
     <string name="backup_loaded">Налаштування відновлено</string>
     <string name="backup_failed">Не вдалося прочитати або записати файл</string>
+    <string name="tour_down_t">Свайп униз</string>
+    <string name="tour_up_t">Свайп угору</string>
+    <string name="tour_scroll_land">Свайп уліво й управо (або поперек смуг). З одного боку — застосунки від А до Я, з іншого — найчастіші.</string>
 </resources>
