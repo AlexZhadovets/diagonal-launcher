@@ -65,6 +65,8 @@ final class AppEntry {
     boolean fresh;
     /** Where icon + label sit along the stripe (t range), for "swipe from the icon". */
     float hitT0, hitT1;
+    /** Where the play/pause mark sits on a player's stripe (NaN = none). */
+    float eqT0 = Float.NaN, eqT1 = Float.NaN;
 
     boolean installing() { return progress >= 0f; }
 

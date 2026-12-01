@@ -47,6 +47,8 @@ public class DiagonalView extends View {
         void onCornerSwipe(int direction);
         /** Swipe along the stripe that started on an app's icon/label: its quick action. True if handled. */
         boolean onAppSwipe(AppEntry app);
+        /** Tap on the ▶ / bars drawn on a player app's stripe. */
+        void onStripePlayPause(AppEntry app);
     }
 
     public static final int VISIBLE = 5;
@@ -911,6 +913,30 @@ public class DiagonalView extends View {
         invalidate();
     }
 
+    private String mediaPkg;
+    private boolean mediaPlaying;
+    private final android.graphics.Path playPath = new android.graphics.Path();
+
+    /** The player app (its stripe shows dancing bars while playing, ▶ while paused; tap = play/pause). */
+    public void setMediaPackage(String pkg, boolean playing) {
+        if (java.util.Objects.equals(pkg, mediaPkg) && playing == mediaPlaying) return;
+        mediaPkg = pkg;
+        mediaPlaying = playing;
+        playingPkg = playing ? pkg : null;
+        invalidate();
+    }
+
+    private void drawPlayGlyph(Canvas canvas, float x, float mid, int color) {
+        float h = 9 * dp;
+        playPath.reset();
+        playPath.moveTo(x + 4 * dp, mid - h);
+        playPath.lineTo(x + 4 * dp + h * 1.6f, mid);
+        playPath.lineTo(x + 4 * dp, mid + h);
+        playPath.close();
+        eqPaint.setColor(color);
+        canvas.drawPath(playPath, eqPaint);
+    }
+
     private void drawEqualizer(Canvas canvas, float x, float mid, int color) {
         long now = android.os.SystemClock.uptimeMillis();
         float bw = 3.5f * dp, gap = 3f * dp, base = mid + 9 * dp, maxH = 18 * dp;
@@ -1028,7 +1054,14 @@ public class DiagonalView extends View {
         }
         String pkg = app.component.getPackageName();
         float rightEnd = s + mid - tMin;
-        if (pkg.equals(playingPkg)) drawEqualizer(canvas, Math.min(x0 + groupW + 12 * dp, rightEnd - 60 * dp), mid, ink);
+        if (pkg.equals(mediaPkg)) {
+            float ex = Math.min(x0 + groupW + 12 * dp, rightEnd - 60 * dp);
+            // tap target along the stripe (reading x → stripe t = s + mid − x)
+            app.eqT1 = s + mid - ex + 8 * dp;
+            app.eqT0 = s + mid - (ex + 26 * dp) - 8 * dp;
+            if (mediaPlaying) drawEqualizer(canvas, ex, mid, ink);
+            else drawPlayGlyph(canvas, ex, mid, ink);
+        } else app.eqT0 = app.eqT1 = Float.NaN;
         Integer cnt = notifCounts.get(pkg);
         if (app.installing()) drawPill(canvas, rightEnd - 8 * dp, mid, Math.round(app.progress * 100) + "%", stripeC, ink);
         else if (cnt != null && cnt > 0) drawBadge(canvas, rightEnd - 16 * dp, mid, cnt, stripeC, ink);
@@ -1178,6 +1211,14 @@ public class DiagonalView extends View {
             Rect bounds = new Rect(Math.round(e.getX()) - r, Math.round(e.getY()) - r,
                     Math.round(e.getX()) + r, Math.round(e.getY()) + r);
             AppEntry app = items.get(i);
+            if (mediaPkg != null && mediaPkg.equals(app.component.getPackageName())) {
+                float tt = (e.getY() - e.getX()) * INV_SQRT2;
+                if (tt >= app.eqT0 && tt <= app.eqT1) {   // the bars / ▶ on the player's stripe
+                    performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+                    listener.onStripePlayPause(app);
+                    return true;
+                }
+            }
             if (pendingApp == app && pendingTap != null) {
                 // second tap on the same stripe: the app's quick action instead of opening it
                 removeCallbacks(pendingTap);

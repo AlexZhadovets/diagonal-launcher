@@ -136,4 +136,12 @@
     <string name="nav_message">Diagonal is built around swipes. Without the button bar at the bottom the stripes get the whole screen: swipe up from the bottom edge to go home, swipe from a side edge to go back.</string>
     <string name="nav_yes">Open settings</string>
     <string name="nav_where">Settings → System → Gestures → System navigation → Gesture navigation</string>
+    <string name="focus_on">Focus: only your home apps. Hold ⌂ again to leave</string>
+    <string name="focus_off">All apps are back</string>
+    <string name="backup">Backup of settings</string>
+    <string name="backup_save">Save to a file</string>
+    <string name="backup_load">Restore from a file</string>
+    <string name="backup_saved">Settings saved</string>
+    <string name="backup_loaded">Settings restored</string>
+    <string name="backup_failed">Could not read or write the file</string>
 </resources>

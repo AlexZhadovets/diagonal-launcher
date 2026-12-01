@@ -151,6 +151,9 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
         homeBg.setColor(0x22000000);
         homeButton.setBackground(homeBg);
         homeButton.setOnClickListener(v -> diagonal.animateToCenter());
+        homeButton.setOnLongClickListener(v -> { toggleFocus(); return true; });
+        focusMode = prefs.getBoolean("focus", false);
+        if (focusMode) homeButton.setText("◎");
         FrameLayout.LayoutParams hp = new FrameLayout.LayoutParams(size, size, Gravity.BOTTOM | Gravity.START);
         hp.setMargins(margin, margin, margin, margin);
         root.addView(homeButton, hp);
@@ -248,9 +251,104 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
 
     private boolean askNavAfterHome;
 
+    // ---- backup: every setting (home apps, colours, theme, widgets, tiles…) to one file ----
+
+    private void chooseBackup() {
+        shownDialog = dialog().setTitle(R.string.backup)
+                .setItems(new String[]{getString(R.string.backup_save), getString(R.string.backup_load)}, (d, w) -> {
+                    try {
+                        if (w == 0) {
+                            Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                                    .setType("application/json").putExtra(Intent.EXTRA_TITLE, "diagonal-settings.json");
+                            startActivityForResult(i, 61);
+                        } else {
+                            Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                                    .setType("*/*");
+                            startActivityForResult(i, 62);
+                        }
+                    } catch (RuntimeException e) {
+                        Toast.makeText(this, R.string.backup_failed, Toast.LENGTH_SHORT).show();
+                    }
+                }).show();
+    }
+
+    private void exportSettings(android.net.Uri uri) {
+        try {
+            org.json.JSONObject root = new org.json.JSONObject();
+            root.put("app", "diagonal");
+            root.put("version", 1);
+            org.json.JSONObject all = new org.json.JSONObject();
+            for (Map.Entry<String, ?> e : prefs.getAll().entrySet()) {
+                Object v = e.getValue();
+                org.json.JSONObject o = new org.json.JSONObject();
+                if (v instanceof Boolean) o.put("t", "b");
+                else if (v instanceof Integer) o.put("t", "i");
+                else if (v instanceof Long) o.put("t", "l");
+                else if (v instanceof Float) o.put("t", "f");
+                else if (v instanceof String) o.put("t", "s");
+                else if (v instanceof Set) { o.put("t", "ss"); v = new org.json.JSONArray((Set<?>) v); }
+                else continue;
+                o.put("v", v);
+                all.put(e.getKey(), o);
+            }
+            root.put("prefs", all);
+            try (java.io.OutputStream out = getContentResolver().openOutputStream(uri, "wt")) {
+                out.write(root.toString(2).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            }
+            Toast.makeText(this, R.string.backup_saved, Toast.LENGTH_SHORT).show();
+        } catch (Exception e) {
+            Toast.makeText(this, R.string.backup_failed, Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void importSettings(android.net.Uri uri) {
+        try {
+            StringBuilder sb = new StringBuilder();
+            try (java.io.BufferedReader r = new java.io.BufferedReader(new java.io.InputStreamReader(
+                    getContentResolver().openInputStream(uri), java.nio.charset.StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = r.readLine()) != null && sb.length() < 2_000_000) sb.append(line).append('\n');
+            }
+            org.json.JSONObject root = new org.json.JSONObject(sb.toString());
+            if (!"diagonal".equals(root.optString("app"))) throw new IllegalArgumentException("not ours");
+            org.json.JSONObject all = root.getJSONObject("prefs");
+            android.content.SharedPreferences.Editor ed = prefs.edit();
+            java.util.Iterator<String> keys = all.keys();
+            while (keys.hasNext()) {
+                String k = keys.next();
+                org.json.JSONObject o = all.getJSONObject(k);
+                switch (o.getString("t")) {
+                    case "b": ed.putBoolean(k, o.getBoolean("v")); break;
+                    case "i": ed.putInt(k, o.getInt("v")); break;
+                    case "l": ed.putLong(k, o.getLong("v")); break;
+                    case "f": ed.putFloat(k, (float) o.getDouble("v")); break;
+                    case "s": ed.putString(k, o.getString("v")); break;
+                    case "ss": {
+                        org.json.JSONArray a = o.getJSONArray("v");
+                        Set<String> set = new HashSet<>();
+                        for (int i = 0; i < a.length(); i++) set.add(a.getString(i));
+                        ed.putStringSet(k, set);
+                        break;
+                    }
+                    default: break;
+                }
+            }
+            ed.remove("zen_rule");   // device-specific ids
+            ed.commit();
+            Toast.makeText(this, R.string.backup_loaded, Toast.LENGTH_SHORT).show();
+            recreate();               // everything re-reads the settings
+        } catch (Exception e) {
+            Toast.makeText(this, R.string.backup_failed, Toast.LENGTH_SHORT).show();
+        }
+    }
+
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if ((requestCode == 61 || requestCode == 62) && resultCode == RESULT_OK && data != null && data.getData() != null) {
+            if (requestCode == 61) exportSettings(data.getData()); else importSettings(data.getData());
+            return;
+        }
         if (requestCode == 51 && askNavAfterHome) { askNavAfterHome = false; main.postDelayed(this::maybeAskGestureNav, 400); }
     }
 
@@ -571,6 +669,14 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
     }
 
     @Override
+    public void onStripePlayPause(AppEntry app) {
+        InfoHub.Media m = null;
+        for (InfoHub.Media x : info.allMedia) if (x.pkg != null && x.pkg.equals(app.component.getPackageName())) m = x;
+        if (m == null) m = info.media;
+        if (m != null) info.playPause(m);
+    }
+
+    @Override
     public boolean onAppSwipe(AppEntry app) {
         String pkg = app.component.getPackageName();
         Intent i = AppActions.resolve(getPackageManager(), pkg);
@@ -666,7 +772,7 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
         diagonal.setPager(pages.size(), tabletPage);
         diagonal.setTabletDismissable(currentPage instanceof NotifList.Item);
         InfoHub.Media nowPlaying = info.media != null && info.media.playing ? info.media : null;
-        diagonal.setPlayingPackage(nowPlaying != null ? nowPlaying.pkg : null);
+        // (the stripe's play mark is set below with setMediaPackage)
         // album theme: while music plays, all stripes take the cover's colour
         // Track changes and short pauses between songs must not flash the theme off and on:
         // keep the current colours until the new cover's colour is known, then glide straight to it.
@@ -687,7 +793,9 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
             albumSeenAt = 0;
             diagonal.setAlbumTheme(0, 0);
         }
-        diagonal.setNotificationCounts(notificationCounts());
+        diagonal.setNotificationCounts(focusMode ? new HashMap<>() : notificationCounts());
+        InfoHub.Media anyMedia = info.media;
+        diagonal.setMediaPackage(anyMedia != null ? anyMedia.pkg : null, anyMedia != null && anyMedia.playing);
 
         String notifLine = null;
         InfoHub.Notif n = info.notif;
@@ -731,6 +839,20 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
         panels.updateCards();
         if (panels.quick.level() == 2) panels.refreshNotifications();
         maybeShowBanner();
+    }
+
+    private boolean focusMode;
+
+    /** Long-press ⌂: only the four home apps and the tablet; badges hidden. Again to leave. */
+    private void toggleFocus() {
+        focusMode = !focusMode;
+        prefs.edit().putBoolean("focus", focusMode).apply();
+        homeButton.setText(focusMode ? "◎" : "⌂");
+        homeButton.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);
+        crossFadeDesktop();
+        rearrange(true);
+        updateInfoStripe();
+        Toast.makeText(this, focusMode ? R.string.focus_on : R.string.focus_off, Toast.LENGTH_SHORT).show();
     }
 
     private long albumSeenAt;
@@ -814,6 +936,7 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
                 getString(R.string.set_notif_access),
                 getString(R.string.alert_region),
                 getString(R.string.show_tour),
+                getString(R.string.backup),
                 getString(isDefaultHome() ? R.string.home_is_default : R.string.make_home_title)};
         shownDialog = dialog().setTitle(R.string.app_name)
                 .setItems(rows, (d, which) -> {
@@ -826,6 +949,7 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
                         prefs.edit().putBoolean("tour_done", false).apply();
                         afterSplash();
                     }
+                    else if (which == 5) chooseBackup();
                     else requestDefaultHome();
                 })
                 .show();
@@ -1822,6 +1946,10 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
                     && prefs.getInt(KEY_LAUNCH_PREFIX + a.component.getPackageName(), 0) == 0;
         }
 
+        if (focusMode) {   // focus: only the home apps and the tablet, nothing else to scroll to
+            usageSide.clear();
+            alphaSide.clear();
+        }
         List<AppEntry> all = new ArrayList<>(usageSide.size() + favs.size() + alphaSide.size());
         all.addAll(usageSide);
         all.addAll(favs);

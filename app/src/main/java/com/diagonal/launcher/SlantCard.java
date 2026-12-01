@@ -53,8 +53,12 @@ final class SlantCard extends LinearLayout {
         return super.dispatchTouchEvent(e);
     }
 
+    private int builtW = -1, builtH = -1, builtCut = -1;
+
     private void buildPath() {
         int w = getWidth(), h = getHeight();
+        if (w == builtW && h == builtH && cut == builtCut) return;   // path only changes with size or cut
+        builtW = w; builtH = h; builtCut = cut;
         int c = Math.min(cut, h);
         raw.reset();
         raw.moveTo(0, 0);

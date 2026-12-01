@@ -272,7 +272,8 @@ public class QuickPanel extends View {
         float tilesOnly = legsFor(tiles.size());
         if (!hasNotifications) return tilesOnly;
         // like the Android shade: room for the list, the diagonal edge only cuts the far corner
-        return Math.max(tilesOnly, getWidth() + fullHeight * 0.66f);
+        // landscape: don't let a very wide screen push the edge across everything
+        return Math.max(tilesOnly, Math.min(getWidth(), fullHeight * 1.1f) + fullHeight * 0.66f);
     }
 
     // ---- touch ------------------------------------------------------------

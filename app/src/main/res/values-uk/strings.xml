@@ -136,4 +136,12 @@
     <string name="nav_message">Diagonal побудований на свайпах. Без панелі кнопок унизу смуги займають увесь екран: свайп угору від нижнього краю — додому, свайп від бокового краю — назад.</string>
     <string name="nav_yes">Відкрити налаштування</string>
     <string name="nav_where">Налаштування → Система → Жести → Системна навігація → Навігація жестами</string>
+    <string name="focus_on">Фокус: лише головні застосунки. Затисніть ⌂ ще раз, щоб вийти</string>
+    <string name="focus_off">Усі застосунки повернулися</string>
+    <string name="backup">Резервна копія налаштувань</string>
+    <string name="backup_save">Зберегти у файл</string>
+    <string name="backup_load">Відновити з файлу</string>
+    <string name="backup_saved">Налаштування збережено</string>
+    <string name="backup_loaded">Налаштування відновлено</string>
+    <string name="backup_failed">Не вдалося прочитати або записати файл</string>
 </resources>
