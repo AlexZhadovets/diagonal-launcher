@@ -92,6 +92,12 @@ public class NotifList extends ScrollView {
 
     void attachShape(QuickPanel q) { shape = q; }
 
+    /** Keeps the cards clear of side system bars. */
+    void setSideInsets(int left, int right) {
+        int p = Math.round(12 * dp);
+        column.setPadding(p + left, column.getPaddingTop(), p + right, column.getPaddingBottom());
+    }
+
     void setTopOnScreen(float y) { if (y == topOnScreen) return; topOnScreen = y; invalidate(); }
 
     // ---- clipping to the triangle --------------------------------------
@@ -99,14 +105,14 @@ public class NotifList extends ScrollView {
     /** Inside the triangle: (width − x) + screenY ≤ legs. */
     private boolean inside(float x, float yInView) {
         if (shape == null) return true;
-        return (getWidth() - x) + topOnScreen + yInView <= shape.legs();
+        return (shape.edgeR() - x) + topOnScreen + yInView <= shape.legs();
     }
 
     @Override
     protected void dispatchDraw(Canvas canvas) {
         if (shape == null) { super.dispatchDraw(canvas); return; }
         float w = getWidth();
-        float k = shape.legs() - w - topOnScreen + getScrollY();   // content y of the edge at x = 0
+        float k = shape.legs() - shape.edgeR() - topOnScreen + getScrollY();   // content y of the edge at x = 0
         clip.reset();
         clip.moveTo(0, getScrollY() - 10);
         clip.lineTo(w, getScrollY() - 10);
@@ -128,6 +134,7 @@ public class NotifList extends ScrollView {
     // ---- content -----------------------------------------------------------
 
     private List<Item> pending;
+    private static final String REPLY_TAG = "notif_reply", REPLY_FIELD_TAG = "notif_reply_field";
 
     /** Applies an update that arrived while a reply was being typed. */
     void applyPending() {
@@ -365,11 +372,26 @@ public class NotifList extends ScrollView {
 
     /** Inline reply, like in the Android shade. */
     private void showReply(LinearLayout box, View actions, Item it, Action a, int accent) {
+        View open = box.findViewWithTag(REPLY_TAG);
+        if (open != null) {                              // already there: just focus it again
+            View f = open.findViewWithTag(REPLY_FIELD_TAG);
+            if (f != null) f.requestFocus();
+            return;
+        }
         actions.setVisibility(GONE);
         LinearLayout reply = new LinearLayout(getContext());
+        reply.setTag(REPLY_TAG);
         reply.setGravity(Gravity.CENTER_VERTICAL);
         reply.setPadding(0, Math.round(6 * dp), 0, 0);
-        EditText field = new EditText(getContext());
+        EditText field = new EditText(getContext()) {
+            @Override public boolean onKeyPreIme(int keyCode, android.view.KeyEvent event) {
+                // keyboard dismissed with Back: let go of the focus, so held-back updates apply
+                if (keyCode == android.view.KeyEvent.KEYCODE_BACK
+                        && event.getAction() == android.view.KeyEvent.ACTION_UP) clearFocus();
+                return super.onKeyPreIme(keyCode, event);
+            }
+        };
+        field.setTag(REPLY_FIELD_TAG);
         field.setHint(host.replyHint());
         int fieldInk = 0xFFFFFFFF;
         field.setHintTextColor((fieldInk & 0x00FFFFFF) | 0x77000000);
@@ -401,14 +423,21 @@ public class NotifList extends ScrollView {
                 RemoteInput.setResultsSource(fill, RemoteInput.SOURCE_FREE_FORM_INPUT);
             }
             send(a.intent, fill);
+            field.setText("");
             hideKeyboard(field);
             field.clearFocus();
-            reply.setVisibility(GONE);
+            box.removeView(reply);
             actions.setVisibility(VISIBLE);
             post(this::applyPending);
         };
         sendBtn.setOnClickListener(v -> go.run());
-        field.setOnEditorActionListener((v, id, ev) -> { go.run(); return true; });
+        field.setOnEditorActionListener((v, id, ev) -> {
+            // hardware Enter comes as key down + key up: act only once
+            if (ev != null && ev.getAction() != android.view.KeyEvent.ACTION_DOWN) return true;
+            go.run();
+            return true;
+        });
+        field.setOnFocusChangeListener((v, has) -> { if (!has) post(this::applyPending); });
         box.addView(reply);
         field.requestFocus();
         field.post(() -> getContext().getSystemService(android.view.inputmethod.InputMethodManager.class)
@@ -432,13 +461,16 @@ public class NotifList extends ScrollView {
                 .hideSoftInputFromWindow(v.getWindowToken(), 0);
     }
 
+    @android.annotation.SuppressLint("WrongConstant")
     private void send(PendingIntent pi, Intent fill) {
         if (pi == null) return;
         try {
             Bundle o = null;
             if (android.os.Build.VERSION.SDK_INT >= 34) {
-                o = android.app.ActivityOptions.makeBasic().setPendingIntentBackgroundActivityStartMode(
-                        android.app.ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED).toBundle();
+                // 3 = MODE_BACKGROUND_ACTIVITY_START_ALLOW_ALWAYS (API 36; not in compileSdk 35)
+                int mode = android.os.Build.VERSION.SDK_INT >= 36 ? 3
+                        : android.app.ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED;
+                o = android.app.ActivityOptions.makeBasic().setPendingIntentBackgroundActivityStartMode(mode).toBundle();
             }
             pi.send(getContext(), 0, fill, null, null, null, o);
         } catch (PendingIntent.CanceledException ignored) { }

@@ -39,6 +39,7 @@ final class TourView extends View {
     private int page;
     private long pageStart = SystemClock.uptimeMillis();
     private Runnable onDone;
+    private boolean finishing;
 
     TourView(Context c) {
         super(c);
@@ -69,7 +70,14 @@ final class TourView extends View {
     public boolean onTouchEvent(MotionEvent e) {
         if (e.getActionMasked() == MotionEvent.ACTION_UP) {
             if (page < KIND.length - 1) { page++; pageStart = SystemClock.uptimeMillis(); invalidate(); }
-            else animate().alpha(0f).setDuration(220).withEndAction(() -> { if (onDone != null) onDone.run(); }).start();
+            else if (!finishing) {   // extra taps during the fade must not finish twice
+                finishing = true;
+                animate().alpha(0f).setDuration(220).withEndAction(() -> {
+                    Runnable r = onDone;
+                    onDone = null;
+                    if (r != null) r.run();
+                }).start();
+            }
         }
         return true;   // the desktop underneath stays untouched during the tour
     }

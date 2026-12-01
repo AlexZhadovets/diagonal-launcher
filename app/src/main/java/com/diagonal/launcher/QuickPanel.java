@@ -98,6 +98,7 @@ public class QuickPanel extends View {
     private float legs;          // current size of the triangle
     private int level;           // 0 closed, 1 small, 2 big
     private float radius, cell, topInset;
+    private float insetLeft, insetRight;   // system bars / cutouts at the sides (landscape)
     private final float rowH, rowGap, rowRadius, bubble, bubbleGap;
     private int swapFrom = -1;   // tile waiting for its swap partner
     private ValueAnimator anim;
@@ -158,6 +159,17 @@ public class QuickPanel extends View {
 
     public void setTopInset(float px) { topInset = px; layoutCells(); invalidate(); }
 
+    /** Side system insets: the triangle's corner is drawn up to the screen edge, content stays clear of the right bar. */
+    public void setSideInsets(float left, float right) {
+        if (left == insetLeft && right == insetRight) return;
+        insetLeft = left; insetRight = right;
+        layoutCells();
+        invalidate();
+    }
+
+    /** Right edge of the usable area (the triangle's apex for content and hit tests). */
+    float edgeR() { return getWidth() - insetRight; }
+
     public int level() { return level; }
 
     public float legs() { return legs; }
@@ -177,11 +189,12 @@ public class QuickPanel extends View {
         if (level == 2) animateTo(bigLegs());
     }
 
-    public boolean contains(float x, float y) { return level > 0 && (getWidth() - x) + y <= legs; }
+    public boolean contains(float x, float y) { return level > 0 && (edgeR() - x) + y <= legs; }
 
     public void setLevel(int newLevel) {
         level = Math.max(0, Math.min(2, newLevel));
         swapFrom = -1;
+        if (level == 0) removeCallbacks(headTick);
         if (getWidth() == 0) { final int l = level; post(() -> setLevel(l)); return; }
         float target = level == 0 ? 0f : level == 1 ? smallLegs() : bigLegs();
         if (level > 0) setVisibility(VISIBLE);
@@ -220,21 +233,28 @@ public class QuickPanel extends View {
         int w = getWidth();
         if (w == 0) return;
         cells.clear();
+        float r0 = w - insetRight;
         cell = Math.min(w / 5.4f, 74 * dp);   // compact tiles, like a phone shade
+        int h = fullHeight > 0 ? fullHeight : getHeight();   // not shrunk by the keyboard
+        if (h > 0) {
+            // landscape: the tile block must leave room below for the notification list
+            float byH = (h - topInset - 6 * dp - 10 * dp - 160 * dp) / (4 + 0.92f);
+            cell = Math.max(40 * dp, Math.min(cell, byH));
+        }
         radius = cell * 0.30f;
         float pad = 6 * dp;
         headerH = wide.isEmpty() ? 0f : cell * 0.92f;
         // header: big tiles two cells wide; the one nearest the corner first
         for (int i = 0; i < wide.size(); i++) {
-            float right = w - pad - 4 * dp - i * 2 * cell;
+            float right = r0 - pad - 4 * dp - i * 2 * cell;
             wideBox[i].set(right - 2 * cell + 8 * dp, topInset + pad, right, topInset + pad + headerH);
         }
         float gridTop = topInset + pad + (headerH > 0 ? headerH + 10 * dp : 0f);
         for (int row = 0; row < 4; row++) {
             for (int col = 0; col < 4; col++) {
-                float cx = w - pad - cell * (col + 0.5f);
+                float cx = r0 - pad - cell * (col + 0.5f);
                 float cy = gridTop + cell * (row + 0.5f) - 6 * dp;
-                cells.add(new float[]{cx, cy, (w - cx) + cy, Math.abs(row - col), row + col});
+                cells.add(new float[]{cx, cy, (r0 - cx) + cy, Math.abs(row - col), row + col});
             }
         }
         cells.sort((a, b) -> a[4] != b[4] ? Float.compare(a[4], b[4]) : Float.compare(a[3], b[3]));
@@ -253,7 +273,7 @@ public class QuickPanel extends View {
     /** Small triangle: 4 tiles + 2 apps (the apps sit in the two cells next to tile 4). */
     private float smallLegs() {
         float l = legsFor(level1Grid());
-        for (int i = 0; i < wide.size(); i++) l = Math.max(l, getWidth() - wideBox[i].left + wideBox[i].bottom + 12 * dp);
+        for (int i = 0; i < wide.size(); i++) l = Math.max(l, edgeR() - wideBox[i].left + wideBox[i].bottom + 12 * dp);
         return l;
     }
 
@@ -281,7 +301,9 @@ public class QuickPanel extends View {
     private int tileAt(float x, float y) {
         int visible = level == 2 ? tiles.size() : level1Grid();
         for (int i = 0; i < visible && i < cells.size(); i++) {
-            if (hit(cells.get(i), x, y)) return i;
+            float[] c = cells.get(i);
+            if (c[2] + radius * 1.5f > legs) continue;      // not drawn (yet): can't be tapped
+            if (hit(c, x, y)) return i;
         }
         return -1;
     }
@@ -408,14 +430,17 @@ public class QuickPanel extends View {
         if (legs <= 0) return;
         int w = getWidth();
         tri.reset();
+        float ax = edgeR();                     // apex: content and the edge line respect the side inset
         tri.moveTo(w, 0);
-        tri.lineTo(w - legs, 0);
-        tri.lineTo(w, legs);
+        tri.lineTo(ax - legs, 0);
+        tri.lineTo(ax, legs);
+        tri.lineTo(w, legs);                    // fill under the right system bar too
         tri.close();
         canvas.drawPath(tri, bg);
-        canvas.drawLine(w - legs, 0, w, legs, edge);
-        if (level == 2) drawHeader(canvas, w);
-        for (int i = 0; i < wide.size(); i++) drawWide(canvas, wide.get(i), wideBox[i], w);
+        canvas.drawLine(ax - legs, 0, ax, legs, edge);
+        int wr = Math.round(edgeR());
+        if (level == 2) drawHeader(canvas, wr);
+        for (int i = 0; i < wide.size(); i++) drawWide(canvas, wide.get(i), wideBox[i], wr);
 
         int visible = level == 1 ? level1Grid() : tiles.size();
         for (int i = 0; i < visible && i < cells.size(); i++) {
@@ -567,6 +592,13 @@ public class QuickPanel extends View {
         canvas.drawLine(clearBox.centerX() - c, clearBox.centerY() - c, clearBox.centerX() + c, clearBox.centerY() + c, iconPaint);
         canvas.drawLine(clearBox.centerX() + c, clearBox.centerY() - c, clearBox.centerX() - c, clearBox.centerY() + c, iconPaint);
         iconPaint.setStyle(Paint.Style.FILL);
+    }
+
+    @Override
+    protected void onDetachedFromWindow() {
+        removeCallbacks(headTick);
+        if (anim != null) anim.cancel();
+        super.onDetachedFromWindow();
     }
 
     @Override

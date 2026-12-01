@@ -143,6 +143,66 @@ final class InfoHub {
     volatile String alertLevel;
     private volatile long alertAt;
     private volatile String detectedRegion;
+    /** Time of the last successfully parsed alert report. */
+    private volatile long lastAlertOk;
+    private static final long ALERT_STALE_MS = 15 * 60_000L;
+
+    /** English Geocoder names (normalised, see {@link #normEn}) → UA_REGIONS entries. */
+    private static final Map<String, String> EN_REGIONS = new HashMap<>();
+    static {
+        String[][] en = {
+                {"kyiv", "м. Київ"}, {"kiev", "м. Київ"},
+                {"kyiv oblast", "Київська область"}, {"kiev oblast", "Київська область"},
+                {"vinnytsia", "Вінницька область"}, {"vinnytsya", "Вінницька область"},
+                {"volyn", "Волинська область"}, {"volhynia", "Волинська область"},
+                {"dnipropetrovsk", "Дніпропетровська область"}, {"dnipro", "Дніпропетровська область"},
+                {"donetsk", "Донецька область"}, {"zhytomyr", "Житомирська область"},
+                {"zakarpattia", "Закарпатська область"}, {"transcarpathia", "Закарпатська область"},
+                {"transcarpathian", "Закарпатська область"},
+                {"zaporizhzhia", "Запорізька область"}, {"zaporizhia", "Запорізька область"},
+                {"zaporozhye", "Запорізька область"},
+                {"ivano-frankivsk", "Івано-Франківська область"},
+                {"kirovohrad", "Кіровоградська область"}, {"kropyvnytskyi", "Кіровоградська область"},
+                {"luhansk", "Луганська область"}, {"lugansk", "Луганська область"},
+                {"lviv", "Львівська область"}, {"mykolaiv", "Миколаївська область"},
+                {"odesa", "Одеська область"}, {"odessa", "Одеська область"},
+                {"poltava", "Полтавська область"}, {"rivne", "Рівненська область"},
+                {"sumy", "Сумська область"}, {"ternopil", "Тернопільська область"},
+                {"kharkiv", "Харківська область"}, {"kherson", "Херсонська область"},
+                {"khmelnytskyi", "Хмельницька область"}, {"khmelnytskyy", "Хмельницька область"},
+                {"khmelnytsky", "Хмельницька область"},
+                {"cherkasy", "Черкаська область"}, {"chernivtsi", "Чернівецька область"},
+                {"chernihiv", "Чернігівська область"},
+                {"crimea", "Автономна Республіка Крим"},
+        };
+        for (String[] e : en) EN_REGIONS.put(e[0], e[1]);
+    }
+
+    private static String normEn(String s) {
+        String n = s.toLowerCase(Locale.ROOT).replace("'", "").replace("\u2019", "").replace("\u02bc", "");
+        boolean oblast = n.contains("oblast") || n.contains("region") || n.contains("province");
+        n = n.replace("autonomous republic of", "").replace("republic of", "")
+                .replace("oblast", "").replace("region", "").replace("province", "")
+                .replace("city of", "").replace("city", "").replace("’", "").trim().replaceAll("\\s+", " ");
+        return oblast && (n.equals("kyiv") || n.equals("kiev")) ? n + " oblast" : n;
+    }
+
+    /** Maps a Geocoder admin-area name (Ukrainian or English) to a UA_REGIONS entry, or null. */
+    static String matchRegion(String name) {
+        if (name == null || name.trim().isEmpty()) return null;
+        String k = key(name);
+        for (String r : UA_REGIONS) if (key(r).equals(k)) return r;
+        String low = name.toLowerCase(new Locale("uk"));
+        if (low.contains("крим")) return UA_REGIONS[UA_REGIONS.length - 1];
+        String en = normEn(name);
+        String hit = EN_REGIONS.get(en);
+        if (hit == null && en.contains("crimea")) hit = "Автономна Республіка Крим";
+        if (hit == null) {
+            int sp = en.indexOf(' ');
+            if (sp > 0) hit = EN_REGIONS.get(en.substring(0, sp));
+        }
+        return hit;
+    }
 
     /** Shown for Ukrainian language or a Ukrainian SIM/network. */
     boolean alertsEnabled() {
@@ -178,13 +238,18 @@ final class InfoHub {
         alertAt = System.currentTimeMillis();
         double[] ll = location();
         net.execute(() -> {
-            if (region() == null) {
+            String reg = region();
+            if (reg == null) {
                 try {
                     List<android.location.Address> a = new android.location.Geocoder(ctx, new Locale("uk"))
                             .getFromLocation(ll[0], ll[1], 1);
-                    if (a != null && !a.isEmpty() && a.get(0).getAdminArea() != null) detectedRegion = a.get(0).getAdminArea();
+                    if (a != null && !a.isEmpty()) {
+                        String found = matchRegion(a.get(0).getAdminArea());
+                        if (found != null) detectedRegion = found;   // cache only a real match
+                    }
                 } catch (Exception ignored) { }
-                if (detectedRegion == null) detectedRegion = "м. Київ";
+                reg = detectedRegion;
+                if (reg == null) reg = "м. Київ";   // fallback for this fetch only, retried next time
             }
             String level = null;
             HttpURLConnection con = null;
@@ -198,7 +263,7 @@ final class InfoHub {
                     String line;
                     while ((line = r.readLine()) != null) sb.append(line).append('\n');
                 }
-                String want = key(region());
+                String want = key(reg);
                 java.util.regex.Pattern head = java.util.regex.Pattern.compile("\\*\\*[^*(]*\\(([^)]+)\\)\\*\\*");
                 for (String para : sb.toString().split("\n\\s*\n")) {
                     if (!para.contains("in effect since")) continue;      // active alerts only
@@ -209,9 +274,19 @@ final class InfoHub {
                     break;
                 }
                 alertWait = 120_000L;
+                lastAlertOk = System.currentTimeMillis();
             } catch (Exception e) {
-                alertAt = System.currentTimeMillis();   // back off: 4, 8, 16 … 30 min while offline
+                alertAt = System.currentTimeMillis();   // back off: 4 min, then capped at 5 min while offline
                 alertWait = Math.min(alertWait * 2, 5 * 60_000L);   // alerts matter: at most 5 min
+                if (System.currentTimeMillis() - lastAlertOk > ALERT_STALE_MS) {
+                    // offline too long: an old alert state would be misleading, hide it
+                    main.post(() -> {
+                        boolean changed = alertLevel != null;
+                        alertLevel = null;
+                        if (!started || listener == null) return;
+                        if (changed) listener.onInfoChanged();
+                    });
+                }
                 return;
             } finally {
                 if (con != null) con.disconnect();
@@ -220,14 +295,21 @@ final class InfoHub {
             main.post(() -> {
                 boolean changed = lv == null ? alertLevel != null : !lv.equals(alertLevel);
                 alertLevel = lv;
-                if (changed && listener != null) listener.onInfoChanged();
+                if (!started || listener == null) return;
+                if (changed) listener.onInfoChanged();
             });
         });
     }
 
-    void destroy() { main.removeCallbacks(expire); net.shutdownNow(); }
+    void destroy() {
+        stop();
+        listener = null;
+        main.removeCallbacksAndMessages(null);
+        net.shutdownNow();
+    }
 
-    void resetWeather() { weatherAt = 0; }
+    /** Called when location permission is granted: re-detect the alert region too. */
+    void resetWeather() { weatherAt = 0; detectedRegion = null; }
 
     private final Runnable expire = this::refresh;
 
@@ -272,12 +354,18 @@ final class InfoHub {
 
     private void watchSessions() {
         if (!hasNotificationAccess()) return;
+        MediaSessionManager msm = ctx.getSystemService(MediaSessionManager.class);
+        if (msm == null) return;
+        boolean added = false;
         try {
-            MediaSessionManager msm = ctx.getSystemService(MediaSessionManager.class);
             sessionsListener = controllers -> { rewireCallbacks(controllers); refresh(); };
             msm.addOnActiveSessionsChangedListener(sessionsListener, listenerCn, main);
+            added = true;
             rewireCallbacks(msm.getActiveSessions(listenerCn));
         } catch (RuntimeException ignored) {
+            if (added) {
+                try { msm.removeOnActiveSessionsChangedListener(sessionsListener); } catch (RuntimeException ignored2) { }
+            }
             sessionsListener = null;
         }
     }
@@ -328,7 +416,9 @@ final class InfoHub {
         }
         long now = System.currentTimeMillis();
         Media best = null;
+        java.util.Set<String> live = new java.util.HashSet<>();
         for (MediaController c : list) {
+            try { live.add(c.getPackageName()); } catch (RuntimeException ignored) { }
             MediaMetadata md;
             try { md = c.getMetadata(); } catch (RuntimeException e) { continue; }
             if (md == null) continue;
@@ -336,6 +426,7 @@ final class InfoHub {
             allMedia.add(m);
             if (best == null || (m.playing && !best.playing)) best = m;
         }
+        lastByPkg.keySet().retainAll(live);   // forget players whose session is gone
         if (best == null) return;
         if (best.playing) lastPlayingAt = now;
         best.stale = !best.playing && now - lastPlayingAt > SHOW_PAUSED_MS;   // paused for a long time
@@ -362,9 +453,11 @@ final class InfoHub {
         if (m.art == null) m.art = md.getBitmap(MediaMetadata.METADATA_KEY_ART);
         if (m.title == null) m.title = "";
         if (m.artist == null) m.artist = "";
-        // Keep the same Bitmap object for the same track, so callers can cache work on it.
+        // Same track but the player dropped the art for a moment: keep the previous cover.
+        // When the new metadata has art, always use it (the cover may have changed).
         Media prev = lastByPkg.get(m.pkg);
-        if (prev != null && m.title.equals(prev.title) && m.artist.equals(prev.artist) && prev.art != null) m.art = prev.art;
+        if (m.art == null && prev != null && prev.art != null
+                && m.title.equals(prev.title) && m.artist.equals(prev.artist)) m.art = prev.art;
         lastByPkg.put(m.pkg, m);
         return m;
     }
@@ -374,13 +467,14 @@ final class InfoHub {
     void playPause(Media target) {
         if (target == null || target.controller == null) {
             // nothing active: ask the last music app to resume
-            android.media.AudioManager am = ctx.getSystemService(android.media.AudioManager.class);
-            am.dispatchMediaKeyEvent(new android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_MEDIA_PLAY));
-            am.dispatchMediaKeyEvent(new android.view.KeyEvent(android.view.KeyEvent.ACTION_UP, android.view.KeyEvent.KEYCODE_MEDIA_PLAY));
+            mediaKey(android.view.KeyEvent.KEYCODE_MEDIA_PLAY);
             return;
         }
         try {
-            if (target.playing) target.controller.getTransportControls().pause();
+            PlaybackState ps = target.controller.getPlaybackState();   // live state, not the cached one
+            boolean playing = ps != null && (ps.getState() == PlaybackState.STATE_PLAYING
+                    || ps.getState() == PlaybackState.STATE_BUFFERING);
+            if (playing) target.controller.getTransportControls().pause();
             else target.controller.getTransportControls().play();
         } catch (RuntimeException ignored) { }
     }
@@ -390,6 +484,8 @@ final class InfoHub {
     void next(Media target) {
         if (target != null && target.controller != null) {
             try { target.controller.getTransportControls().skipToNext(); } catch (RuntimeException ignored) { }
+        } else {
+            mediaKey(android.view.KeyEvent.KEYCODE_MEDIA_NEXT);
         }
     }
 
@@ -398,7 +494,19 @@ final class InfoHub {
     void previous(Media target) {
         if (target != null && target.controller != null) {
             try { target.controller.getTransportControls().skipToPrevious(); } catch (RuntimeException ignored) { }
+        } else {
+            mediaKey(android.view.KeyEvent.KEYCODE_MEDIA_PREVIOUS);
         }
+    }
+
+    /** No controllable session: send the key to whichever app last played media. */
+    private void mediaKey(int code) {
+        android.media.AudioManager am = ctx.getSystemService(android.media.AudioManager.class);
+        if (am == null) return;
+        try {
+            am.dispatchMediaKeyEvent(new android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, code));
+            am.dispatchMediaKeyEvent(new android.view.KeyEvent(android.view.KeyEvent.ACTION_UP, code));
+        } catch (RuntimeException ignored) { }
     }
 
     // ---- notifications --------------------------------------------------
@@ -499,7 +607,11 @@ final class InfoHub {
             }
             if (result != null) {
                 final String w = result;
-                main.post(() -> { weather = w; if (listener != null) listener.onInfoChanged(); });
+                main.post(() -> {
+                    weather = w;
+                    if (!started || listener == null) return;
+                    listener.onInfoChanged();
+                });
             }
         });
     }

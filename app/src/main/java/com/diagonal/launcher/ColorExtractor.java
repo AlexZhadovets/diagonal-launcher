@@ -221,7 +221,22 @@ final class ColorExtractor {
                 Math.round(Color.blue(c) * k + grey * (1 - k)));
     }
 
+    /** Dark (#111111) or white text, whichever has the higher WCAG contrast ratio on bg. */
     static int textColorFor(int bg) {
-        return lum(bg) > 0.62 ? 0xFF111111 : 0xFFFFFFFF;
+        double l = relLum(bg);
+        double dark = relLum(0xFF111111);
+        double vsWhite = 1.05 / (l + 0.05);
+        double vsDark = (l + 0.05) / (dark + 0.05);
+        return vsDark > vsWhite ? 0xFF111111 : 0xFFFFFFFF;
+    }
+
+    /** WCAG 2 relative luminance (sRGB linearised). */
+    private static double relLum(int c) {
+        return 0.2126 * lin(Color.red(c)) + 0.7152 * lin(Color.green(c)) + 0.0722 * lin(Color.blue(c));
+    }
+
+    private static double lin(int v) {
+        double s = v / 255.0;
+        return s <= 0.04045 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
     }
 }

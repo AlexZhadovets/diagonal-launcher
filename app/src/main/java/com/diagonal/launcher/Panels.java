@@ -3,10 +3,6 @@ package com.diagonal.launcher;
 import android.app.AlarmManager;
 import android.app.AlertDialog;
 import android.app.NotificationManager;
-import android.appwidget.AppWidgetHost;
-import android.appwidget.AppWidgetHostView;
-import android.appwidget.AppWidgetManager;
-import android.appwidget.AppWidgetProviderInfo;
 import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothManager;
 import android.content.Intent;
@@ -169,6 +165,12 @@ final class Panels {
         widgets.setInsets(top, bottom);
     }
 
+    /** Left/right system insets (gesture/nav bars in landscape, cutouts). */
+    void setSideInsets(int left, int right) {
+        quick.setSideInsets(left, right);
+        notifList.setSideInsets(left, right);
+    }
+
     void onStart() { refreshShortcuts(); }
 
     void onStop() { }
@@ -194,6 +196,8 @@ final class Panels {
         if (dir < 0) {
             if (widgets.level() > 0) { widgets.setLevel(widgetsOne ? 0 : widgets.level() - 1); return; }
             refreshTiles();
+            // fresh "2 min ago" times, unless a reply is being typed in the list
+            if (!(notifList.findFocus() instanceof android.widget.EditText)) notifSignature = "";
             refreshNotifications();
             quick.setApps(act.quickApps());
             quick.setLevel(quickOne ? 2 : Math.min(2, quick.level() + 1));
@@ -229,6 +233,8 @@ final class Panels {
 
     NotifList notifList;
     private String notifSignature = "";
+    /** Swiped-away cards: skipped until the system drops them, so they don't flash back. */
+    private final java.util.Set<String> dismissedKeys = new java.util.HashSet<>();
 
     private void buildNotifList(FrameLayout root) {
         notifList = new NotifList(act, new NotifList.Host() {
@@ -245,8 +251,9 @@ final class Panels {
             }
             @Override public void dismiss(List<NotifList.Item> items) {
                 NotifService svc = NotifService.instance;
-                if (svc != null) {
-                    for (NotifList.Item it : items) {
+                for (NotifList.Item it : items) {
+                    dismissedKeys.add(it.key);    // hidden until the system really removes it
+                    if (svc != null) {
                         try { svc.cancelNotification(it.key); } catch (RuntimeException ignored) { }
                     }
                 }
@@ -308,10 +315,14 @@ final class Panels {
                 android.app.Notification n = sbn.getNotification();
                 if (n != null && (n.flags & android.app.Notification.FLAG_GROUP_SUMMARY) == 0) groupsWithChildren.add(sbn.getGroupKey());
             }
+            java.util.Set<String> activeKeys = new java.util.HashSet<>();
+            for (android.service.notification.StatusBarNotification sbn : all) activeKeys.add(sbn.getKey());
+            dismissedKeys.retainAll(activeKeys);      // the system removed them: forget
             List<android.service.notification.StatusBarNotification> list = new ArrayList<>();
             for (android.service.notification.StatusBarNotification sbn : all) {
                 android.app.Notification n = sbn.getNotification();
                 if (n == null) continue;
+                if (dismissedKeys.contains(sbn.getKey())) continue;
                 if ((n.flags & android.app.Notification.FLAG_GROUP_SUMMARY) != 0 && groupsWithChildren.contains(sbn.getGroupKey())) continue;
                 if (sbn.getPackageName().equals(act.getPackageName())) continue;
                 if (android.app.Notification.CATEGORY_TRANSPORT.equals(n.category)) continue;
@@ -333,6 +344,7 @@ final class Panels {
                 out.add(it);
             }
         } else {
+            dismissedKeys.clear();
             if (notifSignature.isEmpty()) return;
             notifSignature = "";
         }
@@ -382,11 +394,7 @@ final class Panels {
         if (Build.VERSION.SDK_INT >= 31) {
             if (act.checkSelfPermission(android.Manifest.permission.BLUETOOTH_CONNECT)
                     != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-                if (!prefs.getBoolean("bt_asked", false) && quick.level() == 2) {
-                    prefs.edit().putBoolean("bt_asked", true).apply();
-                    act.requestPermissions(new String[]{android.Manifest.permission.BLUETOOTH_CONNECT}, 41);
-                }
-                return null;
+                return null;   // asked for only when the Bluetooth tile is tapped (onTile)
             }
         }
         try {
@@ -488,6 +496,13 @@ final class Panels {
     private void onTile(QuickPanel.Tile t) {
         switch (t.id) {
             case T_BT:
+                // "Nearby devices" lets the tile show the connected device; ask once, on a tap
+                if (Build.VERSION.SDK_INT >= 31 && !prefs.getBoolean("bt_asked", false)
+                        && act.checkSelfPermission(android.Manifest.permission.BLUETOOTH_CONNECT)
+                        != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                    prefs.edit().putBoolean("bt_asked", true).apply();
+                    act.requestPermissions(new String[]{android.Manifest.permission.BLUETOOTH_CONNECT}, 41);
+                }
                 act.startFirst(new Intent(Settings.ACTION_BLUETOOTH_SETTINGS));
                 break;
             case T_NET:

@@ -7,6 +7,8 @@ import android.graphics.Path;
 import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.Typeface;
+import android.text.Layout;
+import android.text.StaticLayout;
 import android.text.TextPaint;
 import android.text.TextUtils;
 import android.view.GestureDetector;
@@ -95,6 +97,13 @@ public class DiagonalView extends View {
     private float scroll;
     private boolean pendingCenter = true;
     private boolean wasFlinging;
+    private boolean flinging;        // a real user fling is running (not a programmatic jump)
+    private boolean multiTouch;      // a second finger came down during this gesture
+    private android.animation.ValueAnimator dismissAnim;
+    private InfoContent dismissTarget;   // the tablet content the dismiss swipe started on
+    private StaticLayout emptyLayout;
+    private String emptyLayoutText;
+    private int emptyLayoutWidth = -1;
     private boolean downOnTablet, downOnTabletAny;
     private AppEntry downIconApp;   // (unused) swipe-from-icon was replaced by a double tap
     private static final long DOUBLE_TAP_MS = 230;
@@ -148,7 +157,7 @@ public class DiagonalView extends View {
 
         hintPaint.setTextSize(18 * dp);
         hintPaint.setColor(0x99FFFFFF);
-        hintPaint.setTextAlign(Paint.Align.CENTER);
+        hintPaint.setTextAlign(Paint.Align.LEFT);   // StaticLayout does the centring
 
         sectionPaint.setTextSize(12 * dp);
         sectionPaint.setColor(0xCCFFFFFF);
@@ -200,7 +209,57 @@ public class DiagonalView extends View {
         return h;
     }
 
-    public void setEmptyText(String text) { emptyText = text; invalidate(); }
+    public void setEmptyText(String text) { emptyText = text == null ? "" : text; invalidate(); }
+
+    /** Drops a single tap that is still waiting for a possible second one. */
+    public void cancelPendingTap() {
+        if (pendingTap != null) removeCallbacks(pendingTap);
+        pendingTap = null;
+        pendingApp = null;
+    }
+
+    private void confirmHaptic() {
+        performHapticFeedback(android.os.Build.VERSION.SDK_INT >= 30
+                ? HapticFeedbackConstants.CONFIRM : HapticFeedbackConstants.VIRTUAL_KEY);
+    }
+
+    private void cancelDismissAnim() {
+        if (dismissAnim != null) {
+            dismissAnim.removeAllListeners();
+            dismissAnim.removeAllUpdateListeners();
+            dismissAnim.cancel();
+            dismissAnim = null;
+        }
+    }
+
+    /** Animates the pushed tablet content away (gone) or back; dismisses only if the content is unchanged. */
+    private void animateDismiss(boolean gone) {
+        cancelDismissAnim();
+        final InfoContent target = dismissTarget;
+        dismissAnim = android.animation.ValueAnimator.ofFloat(dismissDrag, gone ? band : 0f);
+        dismissAnim.setDuration(180);
+        dismissAnim.addUpdateListener(an -> { dismissDrag = (float) an.getAnimatedValue(); invalidate(); });
+        if (gone) {
+            dismissAnim.addListener(new android.animation.AnimatorListenerAdapter() {
+                @Override public void onAnimationEnd(android.animation.Animator an) {
+                    dismissAnim = null;
+                    if (listener != null && target != null && infoNow == target) listener.onTabletDismiss();
+                }
+            });
+        }
+        dismissAnim.start();
+    }
+
+    /** Builds (only when text or width changed) the centred, wrapped empty-list message. */
+    private void ensureEmptyLayout() {
+        int w = Math.max(1, Math.round(getWidth() - 48 * dp));
+        if (emptyLayout != null && w == emptyLayoutWidth && emptyText.equals(emptyLayoutText)) return;
+        emptyLayoutWidth = w;
+        emptyLayoutText = emptyText;
+        emptyLayout = StaticLayout.Builder.obtain(emptyText, 0, emptyText.length(), hintPaint, w)
+                .setAlignment(Layout.Alignment.ALIGN_CENTER)
+                .build();
+    }
 
     public void setSectionLabels(String usage, String alpha) { labelUsage = usage; labelAlpha = alpha; }
 
@@ -216,6 +275,11 @@ public class DiagonalView extends View {
         this.favStart = favStart;
         this.favEnd = favStart + favCount;
         centerPos = favCount > 0 ? favStart + favCount / 2f : list.size() / 2f;
+        if (flashKey != null) {
+            flashIndex = -1;
+            for (int i = 0; i < items.size(); i++) if (items.get(i).key.equals(flashKey)) { flashIndex = i; break; }
+            if (flashIndex < 0) flashKey = null;
+        }
         if (recenter) jumpToCenter(); else clampScroll();
         invalidate();
     }
@@ -225,6 +289,7 @@ public class DiagonalView extends View {
 
     public void jumpToCenter() {
         scroller.forceFinished(true);
+        flinging = false;
         if (getWidth() == 0) { pendingCenter = true; return; }
         scroll = centerScroll();
         clampScroll();
@@ -240,6 +305,7 @@ public class DiagonalView extends View {
         float target = (idx + 0.5f) * spacing - screenS() / 2f;
         target = Math.max(minScroll(), Math.min(maxScroll(), target));
         scroller.forceFinished(true);
+        flinging = false;
         int from = Math.round(scroll);
         scroller.startScroll(from, 0, Math.round(target) - from, 0, JUMP_MS);
         flashKey = key;
@@ -250,6 +316,7 @@ public class DiagonalView extends View {
 
     public void animateToCenter() {
         scroller.forceFinished(true);
+        flinging = false;
         int from = Math.round(scroll);
         scroller.startScroll(from, 0, Math.round(centerScroll()) - from, 0, 350);
         postInvalidateOnAnimation();
@@ -321,7 +388,7 @@ public class DiagonalView extends View {
         long at = android.os.SystemClock.uptimeMillis() + ms;
         if (at >= tickAt && tickAt > android.os.SystemClock.uptimeMillis()) return;   // an earlier one is queued
         removeCallbacks(tick);
-        if (getWindowVisibility() != VISIBLE) { tickAt = Long.MAX_VALUE; return; }
+        if (getWindowVisibility() != View.VISIBLE) { tickAt = Long.MAX_VALUE; return; }
         tickAt = at;
         postDelayed(tick, ms);
     }
@@ -331,12 +398,14 @@ public class DiagonalView extends View {
         super.onWindowVisibilityChanged(v);
         removeCallbacks(tick);
         tickAt = Long.MAX_VALUE;
-        if (v == VISIBLE) invalidate();
+        if (v == View.VISIBLE) invalidate();
+        else cancelPendingTap();
     }
 
     @Override
     protected void onDetachedFromWindow() {
         removeCallbacks(tick);
+        cancelPendingTap();
         super.onDetachedFromWindow();
     }
 
@@ -347,7 +416,12 @@ public class DiagonalView extends View {
         canvas.drawColor(BG);   // the only full fill: the window background is off
         int n = items.size();
         if (n == 0) {
-            canvas.drawText(emptyText, getWidth() / 2f, getHeight() / 2f, hintPaint);
+            if (emptyText.isEmpty()) return;
+            ensureEmptyLayout();   // allocates only when the text or the width changed
+            canvas.save();
+            canvas.translate((getWidth() - emptyLayoutWidth) / 2f, (getHeight() - emptyLayout.getHeight()) / 2f);
+            emptyLayout.draw(canvas);
+            canvas.restore();
             return;
         }
         float S = screenS();
@@ -485,6 +559,7 @@ public class DiagonalView extends View {
 
     public void setInfo(String title, String subtitle, android.graphics.Bitmap icon, int color, int textColor,
                         boolean music, boolean playing, android.graphics.Bitmap mini, boolean compact) {
+        cancelDismissAnim();
         InfoContent n = new InfoContent();
         n.mini = mini;
         n.compact = compact;
@@ -1075,12 +1150,18 @@ public class DiagonalView extends View {
     public boolean onTouchEvent(MotionEvent e) {
         boolean handled = gestures.onTouchEvent(e);
         int action = e.getActionMasked();
-        if (action == MotionEvent.ACTION_UP && touchMode == 2) {
+        if (action == MotionEvent.ACTION_POINTER_DOWN) {
+            // two fingers: plain scrolling only, never a panel swipe / tablet page / dismiss
+            if (touchMode == 3) animateDismiss(false);
+            multiTouch = true;
+            touchMode = 1;
+        }
+        if (action == MotionEvent.ACTION_UP && touchMode == 2 && !multiTouch) {
             float along = ((e.getX() - downX) - (e.getY() - downY)) * INV_SQRT2; // + = towards top-right
             if (Math.abs(along) >= cornerMin && listener != null) {
                 if (downOnTablet) listener.onTabletSwipe(along > 0 ? 1 : -1);   // page the tablet
                 else if (downIconApp != null && strictAlong(e) && listener.onAppSwipe(downIconApp)) {
-                    performHapticFeedback(android.view.HapticFeedbackConstants.CONFIRM);
+                    confirmHaptic();
                     int fi = items.indexOf(downIconApp);
                     if (fi >= 0) {
                         flashKey = downIconApp.key;
@@ -1093,18 +1174,7 @@ public class DiagonalView extends View {
             }
         }
         if (touchMode == 3 && (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL)) {
-            boolean gone = action == MotionEvent.ACTION_UP && dismissDrag > 56 * dp;
-            android.animation.ValueAnimator va = android.animation.ValueAnimator.ofFloat(dismissDrag, gone ? band : 0f);
-            va.setDuration(180);
-            va.addUpdateListener(an -> { dismissDrag = (float) an.getAnimatedValue(); invalidate(); });
-            if (gone) {
-                va.addListener(new android.animation.AnimatorListenerAdapter() {
-                    @Override public void onAnimationEnd(android.animation.Animator an) {
-                        if (listener != null) listener.onTabletDismiss();
-                    }
-                });
-            }
-            va.start();
+            animateDismiss(action == MotionEvent.ACTION_UP && !multiTouch && dismissDrag > 56 * dp);
         }
         if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) touchMode = 0;
         return handled || super.onTouchEvent(e);
@@ -1117,12 +1187,14 @@ public class DiagonalView extends View {
             clampScroll();
             postInvalidateOnAnimation();
         }
+        if (scroller.isFinished()) flinging = false;
     }
 
     @Override
     protected void onSizeChanged(int w, int h, int oldw, int oldh) {
         super.onSizeChanged(w, h, oldw, oldh);
         scroller.forceFinished(true);
+        flinging = false;
         float oldSpacing = spacing;
         float oldMiddle = scroll + (oldw + oldh) * INV_SQRT2 / 2f;
         computeSizes(w, h);
@@ -1138,8 +1210,11 @@ public class DiagonalView extends View {
 
     private final class Gestures extends GestureDetector.SimpleOnGestureListener {
         @Override public boolean onDown(MotionEvent e) {
-            wasFlinging = !scroller.isFinished();
+            wasFlinging = flinging && !scroller.isFinished();
+            flinging = false;
             scroller.forceFinished(true);
+            multiTouch = false;
+            if (dismissAnim != null) { cancelDismissAnim(); dismissDrag = 0f; invalidate(); }
             downX = e.getX();
             downY = e.getY();
             touchMode = 0;
@@ -1162,10 +1237,12 @@ public class DiagonalView extends View {
                 if (tx * tx + ty * ty < (16 * dp) * (16 * dp)) {
                     // not sure yet: scroll a little anyway unless it looks like a panel swipe
                     if (panelSwipe(tx, ty)) return true;
+                } else if (dismissSwipe(tx, ty)) {
+                    // down on a notification on the tablet: swipe it away instead of scrolling / panels
+                    touchMode = 3;
+                    dismissTarget = infoNow;
                 } else {
                     touchMode = panelSwipe(tx, ty) ? 2 : 1;
-                    // down across a notification on the tablet: swipe it away instead of scrolling
-                    if (touchMode == 1 && downOnTabletAny && tabletDismissable && tx + ty > 0) touchMode = 3;
                 }
             }
             if (touchMode == 2) return true;   // swipe along the stripes: corner panel
@@ -1178,6 +1255,18 @@ public class DiagonalView extends View {
             clampScroll();
             invalidate();
             return true;
+        }
+
+        /**
+         * Pushing a notification off the tablet. Portrait: down across the stripes, as long as it is
+         * not a panel swipe (unchanged behaviour). Landscape: mostly straight down (where a vertical
+         * swipe would otherwise open a panel).
+         */
+        private boolean dismissSwipe(float tx, float ty) {
+            if (!downOnTabletAny || !tabletDismissable || tx + ty <= 0) return false;
+            if (Math.abs(tx - ty) > Math.abs(tx + ty) * 2.4f) return false;   // strictly along: paging / corner
+            if (getWidth() > getHeight()) return ty > 0 && ty > Math.abs(tx) * 1.3f;
+            return !(Math.abs(tx) > Math.abs(ty) * 1.3f);
         }
 
         /** Along the stripes, or simply left/right: opens a corner panel (or pages the tablet). */
@@ -1193,6 +1282,7 @@ public class DiagonalView extends View {
             int v = Math.round(-(vx + vy) * INV_SQRT2);
             scroller.fling(Math.round(scroll), 0, v, 0,
                     Math.round(minScroll()), Math.round(maxScroll()), 0, 0);
+            flinging = !scroller.isFinished();
             postInvalidateOnAnimation();
             return true;
         }
@@ -1219,13 +1309,13 @@ public class DiagonalView extends View {
                     return true;
                 }
             }
-            if (pendingApp == app && pendingTap != null) {
+            if (pendingTap != null && pendingApp != null && pendingApp.key.equals(app.key)) {
                 // second tap on the same stripe: the app's quick action instead of opening it
                 removeCallbacks(pendingTap);
                 pendingTap = null;
                 pendingApp = null;
                 if (listener.onAppSwipe(app)) {
-                    performHapticFeedback(HapticFeedbackConstants.CONFIRM);
+                    confirmHaptic();
                     flashKey = app.key; flashIndex = i;
                     flashStart = android.os.SystemClock.uptimeMillis();
                     postInvalidateOnAnimation();
@@ -1244,6 +1334,8 @@ public class DiagonalView extends View {
         }
 
         @Override public void onLongPress(MotionEvent e) {
+            cancelPendingTap();
+            if (wasFlinging) return;               // holding to stop a fling is not a long press
             int i = indexAt(e.getX(), e.getY());
             if (i < 0 || listener == null) return;
             performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);

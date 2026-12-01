@@ -178,6 +178,10 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
             topInset = Math.max(insets.getSystemWindowInsetTop(), cutTop);
             panels.setInsets(Math.max(insets.getSystemWindowInsetTop(), cutTop),
                     insets.getSystemWindowInsetBottom());
+            int cutL = Build.VERSION.SDK_INT >= 28 && insets.getDisplayCutout() != null ? insets.getDisplayCutout().getSafeInsetLeft() : 0;
+            int cutR = Build.VERSION.SDK_INT >= 28 && insets.getDisplayCutout() != null ? insets.getDisplayCutout().getSafeInsetRight() : 0;
+            panels.setSideInsets(Math.max(insets.getSystemWindowInsetLeft(), cutL),
+                    Math.max(insets.getSystemWindowInsetRight(), cutR));
             if (sp.topMargin < cutTop + Math.round(6 * dp)) {
                 sp.topMargin = cutTop + Math.round(6 * dp);
                 searchButton.setLayoutParams(sp);
@@ -203,6 +207,7 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
             splash = new SplashView(this, !prefs.getBoolean("tour_done", false));
             root.addView(splash, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT,
                     FrameLayout.LayoutParams.MATCH_PARENT));
+            onboarding = true;
             splash.setOnDone(() -> { splash = null; afterSplash(); });
         }
     }
@@ -212,6 +217,7 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
     private SplashView splash;
 
     private void afterSplash() {
+        onboarding = true;
         if (!prefs.getBoolean("tour_done", false)) {
             FrameLayout root = (FrameLayout) diagonal.getParent();
             TourView tour = new TourView(this);
@@ -237,6 +243,7 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
 
     /** On the first launches (at most 3 times) offer to make Diagonal the home screen. */
     private void maybeAskDefaultHome() {
+        if (onboardingDialogShowing()) { finishOnboarding(); return; }
         if (isDefaultHome()) { maybeAskGestureNav(); return; }
         int asked = prefs.getInt("home_asked", 0);
         if (asked >= 3) { maybeAskGestureNav(); return; }
@@ -244,9 +251,13 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
         shownDialog = dialog().setTitle(R.string.make_home_title)
                 .setMessage(R.string.make_home_message)
                 .setPositiveButton(R.string.make_home_yes, (d, w) -> { askNavAfterHome = true; requestDefaultHome(); })
-                .setNegativeButton(R.string.make_home_later, (d, w) -> maybeAskGestureNav())
-                .setOnCancelListener(d -> maybeAskGestureNav())
-                .show();
+                .setNegativeButton(R.string.make_home_later, null)
+                .create();
+        final AlertDialog homeDlg = (AlertDialog) shownDialog;
+        homeDlg.setOnDismissListener(d -> {   // "later", back, Home press: go on exactly once
+            if (!askNavAfterHome) main.post(this::maybeAskGestureNav);
+        });
+        homeDlg.show();
     }
 
     private boolean askNavAfterHome;
@@ -360,16 +371,25 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
 
     /** With the button bar at the bottom, offer (once) to switch the phone to gesture navigation. */
     private void maybeAskGestureNav() {
-        if (Build.VERSION.SDK_INT < 29) return;
+        if (Build.VERSION.SDK_INT < 29 || isDestroyed()) { finishOnboarding(); return; }
+        if (onboardingDialogShowing()) return;
         int mode = navigationMode();
-        if (mode != 0 && mode != 1) return;
-        if (prefs.getBoolean("nav_asked", false)) return;
+        if ((mode != 0 && mode != 1) || prefs.getBoolean("nav_asked", false)) { finishOnboarding(); return; }
         prefs.edit().putBoolean("nav_asked", true).apply();
         shownDialog = dialog().setTitle(R.string.nav_title)
                 .setMessage(R.string.nav_message)
                 .setPositiveButton(R.string.nav_yes, (d, w) -> openNavigationSettings())
                 .setNegativeButton(R.string.make_home_later, null)
-                .show();
+                .create();
+        shownDialog.setOnDismissListener(d -> finishOnboarding());
+        shownDialog.show();
+    }
+
+    /** End of the first-run chain: now the usual permission prompts may come. */
+    private void finishOnboarding() {
+        if (!onboarding) return;
+        onboarding = false;
+        main.postDelayed(() -> { if (!isDestroyed() && resumed) askFirstRunPermissions(); }, 400);
     }
 
     void openNavigationSettings() {
@@ -407,6 +427,7 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
     // ---- apps being installed: a stripe that fills up ----
 
     private final List<AppEntry> installingApps = new ArrayList<>();
+    private boolean appsLoadedOnce;
     private long selfInstalledAt;
     private android.content.pm.PackageInstaller.SessionCallback installCb;
 
@@ -436,9 +457,26 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
             return;
         }
         installsAt = now;
-        List<AppEntry> next = new ArrayList<>();
+        if (!appsLoadedOnce || worker.isShutdown()) return;   // apps not known yet: can't tell new from updates
         Set<String> installed = new HashSet<>();
         for (AppEntry a : allApps) installed.add(a.component.getPackageName());
+        final List<AppEntry> known = new ArrayList<>(installingApps);
+        // session queries and icon analysis off the UI thread (a phone restore can have 100+ sessions)
+        worker.execute(() -> {
+            List<AppEntry> next = collectInstalls(installed, known);
+            main.post(() -> {
+                if (isDestroyed()) return;
+                boolean changed = next.size() != installingApps.size() || !installingApps.containsAll(next);
+                installingApps.clear();
+                installingApps.addAll(next);
+                if (changed) rearrange(false);
+                else diagonal.invalidate();
+            });
+        });
+    }
+
+    private List<AppEntry> collectInstalls(Set<String> installed, List<AppEntry> installingApps) {
+        List<AppEntry> next = new ArrayList<>();
         try {
             for (android.content.pm.PackageInstaller.SessionInfo si : launcherApps.getAllPackageInstallerSessions()) {
                 String pkg = si.getAppPackageName();
@@ -466,12 +504,8 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
                 e.progress = Math.max(0f, Math.min(1f, si.getProgress()));
                 next.add(e);
             }
-        } catch (RuntimeException ignored) { }
-        boolean changed = next.size() != installingApps.size() || !installingApps.containsAll(next);
-        installingApps.clear();
-        installingApps.addAll(next);
-        if (changed) rearrange(false);
-        else diagonal.invalidate();
+        } catch (Throwable ignored) { }
+        return next;
     }
 
     private final Runnable installsLater = this::refreshInstalls;
@@ -502,6 +536,7 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
     protected void onPause() {
         super.onPause();
         resumed = false;
+        diagonal.cancelPendingTap();   // a tap just before Home must not open the app afterwards
         quietOff();      // pop-ups behave normally everywhere else
         main.removeCallbacks(hideBannerLater);
         hideBanner();
@@ -517,8 +552,14 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
         loadApps();                    // usage times change while other apps run
         panels.refreshTiles();
         info.refresh();
-        askFirstRunPermissions();
+        if (askNavAfterHome && Build.VERSION.SDK_INT >= 29 && !onboardingDialogShowing()) {
+            askNavAfterHome = false;   // came back from the home-screen settings (no result delivered)
+            main.postDelayed(this::maybeAskGestureNav, 300);
+        }
+        if (!onboarding) askFirstRunPermissions();
     }
+
+    private boolean onboardingDialogShowing() { return shownDialog != null && shownDialog.isShowing(); }
 
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
@@ -733,12 +774,20 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
         Integer c = artColors.get(art);
         if (c != null) return c;
         artColors.put(art, 0xFF26262E);
+        if (worker.isShutdown()) return 0xFF26262E;
         worker.execute(() -> {
-            Bitmap sm = Bitmap.createScaledBitmap(art, 96, 96, true);
-            int vib = ColorExtractor.vibrant(sm);
-            int col = vib != 0 ? vib : ColorExtractor.analyze(sm).color;   // colourful part, not the black background
+            Bitmap sm;
+            int col;
+            try {
+                sm = Bitmap.createScaledBitmap(art, 96, 96, true);
+                int vib = ColorExtractor.vibrant(sm);
+                col = vib != 0 ? vib : ColorExtractor.analyze(sm).color;   // colourful part, not the black background
+            } catch (Throwable t) {
+                return;   // an odd cover must never take the launcher down
+            }
             main.post(() -> {
-                if (artColors.size() > 20) { artColors.clear(); artSmall.clear(); }
+                if (isDestroyed()) return;
+                if (artColors.size() > 6) { artColors.clear(); artSmall.clear(); }   // covers are big: keep few
                 artColors.put(art, col);
                 artSmall.put(art, sm);
                 updateInfoStripe();
@@ -783,7 +832,8 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
         if (albumOn && cover != null && cover != 0xFF26262E) {
             albumSeenAt = nowT;
             diagonal.setAlbumTheme(cover, ColorExtractor.textColorFor(cover));
-        } else if (albumOn && albumSeenAt > 0 && (nowPlaying != null || nowT - albumSeenAt < 4000)) {
+        } else if (albumOn && albumSeenAt > 0
+                && ((nowPlaying != null && nowPlaying.art != null) || nowT - albumSeenAt < 4000)) {
             // new cover still being analysed, or a gap between tracks: hold the colours
             if (nowPlaying == null) {
                 main.removeCallbacks(albumOff);
@@ -842,6 +892,12 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
     }
 
     private boolean focusMode;
+
+    /** Saved theme, clamped (a backup from a newer version may hold an index we don't have). */
+    private int themeIndex() { return Math.max(0, Math.min(THEMES.length - 1, prefs.getInt(KEY_THEME, 0))); }
+
+    /** True while the splash / tour / first-run prompts run: other dialogs wait. */
+    private boolean onboarding;
 
     /** Long-press ⌂: only the four home apps and the tablet; badges hidden. Again to leave. */
     private void toggleFocus() {
@@ -931,7 +987,7 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
     /** Launcher settings (the "Diagonal" tile in the big quick panel). */
     void showLauncherSettings() {
         String[] rows = {
-                getString(R.string.theme) + ": " + getResources().getStringArray(R.array.themes)[prefs.getInt(KEY_THEME, 0)],
+                getString(R.string.theme) + ": " + getResources().getStringArray(R.array.themes)[themeIndex()],
                 getString(R.string.set_toggles),
                 getString(R.string.set_notif_access),
                 getString(R.string.alert_region),
@@ -1072,8 +1128,8 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
         if (installCb != null && Build.VERSION.SDK_INT >= 29) {
             try { launcherApps.unregisterPackageInstallerSessionCallback(installCb); } catch (RuntimeException ignored) { }
         }
-        main.removeCallbacks(installsLater);
-        main.removeCallbacks(reload);
+        main.removeCallbacksAndMessages(null);   // nothing may run on a destroyed activity
+        info.setListener(null);
         panels.onDestroy();
         info.destroy();
         if (shownDialog != null) shownDialog.dismiss();
@@ -1358,7 +1414,7 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
         box.addView(head);
 
         // Colour (only two-tone apps, whose icon is a glyph)
-        if (app.glyph) {
+        if (app.glyph && themeIndex() == 0) {   // a two-colour theme paints every stripe anyway
             box.addView(menuCaption(getString(R.string.menu_color)));
             int[] palette = {0, 0xFFE53935, 0xFFFF7043, 0xFFFFC107, 0xFF43A047, 0xFF00ACC1, 0xFF1E88E5,
                     0xFF3949AB, 0xFF8E24AA, 0xFFD81B60, 0xFF6D4C41, 0xFF16161C, 0xFFF2F2F2};
@@ -1481,7 +1537,7 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
     void chooseTheme() {
         String[] names = getResources().getStringArray(R.array.themes);
         shownDialog = dialog().setTitle(R.string.theme)
-                .setSingleChoiceItems(names, prefs.getInt(KEY_THEME, 0), (d, which) -> {
+                .setSingleChoiceItems(names, themeIndex(), (d, which) -> {
                     prefs.edit().putInt(KEY_THEME, which).apply();
                     d.dismiss();
                     crossFadeDesktop();
@@ -1885,7 +1941,7 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
         Map<String, Long> use = usage;
         Collator collator = Collator.getInstance();
         // user colours (two-tone apps only)
-        int theme = prefs.getInt(KEY_THEME, 0);
+        int theme = themeIndex();
         AppEntry.setTheme(THEMES[theme][0], THEMES[theme][1]);
         for (AppEntry a : apps) {
             if (theme != 0) { a.color = THEMES[theme][0]; a.textColor = THEMES[theme][1]; continue; }
@@ -1954,7 +2010,7 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
         all.addAll(usageSide);
         all.addAll(favs);
         all.addAll(alphaSide);
-        diagonal.setEmptyText(apps.isEmpty() ? getString(R.string.no_apps) : "");
+        diagonal.setEmptyText(apps.isEmpty() ? getString(appsLoadedOnce ? R.string.no_apps : R.string.loading) : "");
         diagonal.setContent(all, usageSide.size(), favs.size(), recenter);
     }
 
@@ -1991,6 +2047,7 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
                 cache.clear();
                 for (AppEntry a : result) cache.put(a.key, a);
                 allApps = result;
+                appsLoadedOnce = true;
                 boolean recenter = recenterOnNextLoad;
                 recenterOnNextLoad = false;
                 // Re-sort by usage only when the home screen is (re)opened, so stripes don't

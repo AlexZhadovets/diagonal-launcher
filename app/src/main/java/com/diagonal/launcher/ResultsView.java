@@ -96,30 +96,46 @@ public class ResultsView extends View {
         rect.set(margin, bottom - rowH, getWidth() - margin, bottom);
     }
 
+    /** How many whole bars fit on screen; the rest are neither drawn nor tappable. */
+    private int visibleCount() {
+        int fit = (int) ((getHeight() - gap) / (rowH + gap));
+        return Math.max(0, Math.min(apps.size(), fit));
+    }
+
+    /** Entrance progress of bar i (0 = not yet visible, 1 = in place). */
+    private float progress(int i, long now) {
+        Long start = appearAt.get(apps.get(i).key);
+        return start == null ? 1f : Math.min(1f, Math.max(0f, (now - start) / (float) APPEAR_MS));
+    }
+
+    /** Leaves the bar's on-screen rect (including the entrance slide) in {@link #rect}. */
+    private float placeRow(int i, long now) {
+        rowRect(i);
+        float p = progress(i, now);
+        float ease = 1f - (1f - p) * (1f - p);
+        rect.offset(0, (1f - ease) * 24 * dp);
+        return p;
+    }
+
     private int indexAt(float y) {
-        float fromBottom = getHeight() - gap - y;
-        if (fromBottom < 0) return -1;
-        int i = (int) (fromBottom / (rowH + gap));
-        float within = fromBottom - i * (rowH + gap);
-        if (within > rowH || i >= apps.size()) return -1;
-        return i;
+        long now = SystemClock.uptimeMillis();
+        for (int i = 0, n = visibleCount(); i < n; i++) {
+            if (placeRow(i, now) <= 0f) continue;              // not shown yet
+            if (y >= rect.top && y <= rect.bottom) return i;
+        }
+        return -1;
     }
 
     @Override
     protected void onDraw(Canvas canvas) {
         long now = SystemClock.uptimeMillis();
         boolean animating = false;
-        for (int i = 0; i < apps.size(); i++) {
-            rowRect(i);
-            if (rect.bottom < 0) break;                       // the rest are off screen
+        for (int i = 0, n = visibleCount(); i < n; i++) {
             AppEntry a = apps.get(i);
-            Long start = appearAt.get(a.key);
-            float p = start == null ? 1f : Math.min(1f, Math.max(0f, (now - start) / (float) APPEAR_MS));
+            float p = placeRow(i, now);
             if (p < 1f) animating = true;
             if (p <= 0f) continue;
             float ease = 1f - (1f - p) * (1f - p);
-            float dy = (1f - ease) * 24 * dp;
-            rect.offset(0, dy);
             int alpha = Math.round(255 * ease);
 
             barPaint.setColor(a.color);
