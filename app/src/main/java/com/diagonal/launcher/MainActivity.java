@@ -372,7 +372,7 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
     /** With the button bar at the bottom, offer (once) to switch the phone to gesture navigation. */
     private void maybeAskGestureNav() {
         if (Build.VERSION.SDK_INT < 29 || isDestroyed()) { finishOnboarding(); return; }
-        if (onboardingDialogShowing()) return;
+        if (onboardingDialogShowing()) { finishOnboarding(); return; }
         int mode = navigationMode();
         if ((mode != 0 && mode != 1) || prefs.getBoolean("nav_asked", false)) { finishOnboarding(); return; }
         prefs.edit().putBoolean("nav_asked", true).apply();
@@ -552,7 +552,7 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
         loadApps();                    // usage times change while other apps run
         panels.refreshTiles();
         info.refresh();
-        if (askNavAfterHome && Build.VERSION.SDK_INT >= 29 && !onboardingDialogShowing()) {
+        if (askNavAfterHome && !onboardingDialogShowing()) {
             askNavAfterHome = false;   // came back from the home-screen settings (no result delivered)
             main.postDelayed(this::maybeAskGestureNav, 300);
         }

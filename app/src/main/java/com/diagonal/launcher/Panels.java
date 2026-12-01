@@ -252,7 +252,7 @@ final class Panels {
             @Override public void dismiss(List<NotifList.Item> items) {
                 NotifService svc = NotifService.instance;
                 for (NotifList.Item it : items) {
-                    dismissedKeys.add(it.key);    // hidden until the system really removes it
+                    if (!it.ongoing) dismissedKeys.add(it.key);    // hidden until the system really removes it
                     if (svc != null) {
                         try { svc.cancelNotification(it.key); } catch (RuntimeException ignored) { }
                     }

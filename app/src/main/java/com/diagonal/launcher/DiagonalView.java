@@ -559,11 +559,9 @@ public class DiagonalView extends View {
 
     public void setInfo(String title, String subtitle, android.graphics.Bitmap icon, int color, int textColor,
                         boolean music, boolean playing, android.graphics.Bitmap mini, boolean compact) {
-        cancelDismissAnim();
         InfoContent n = new InfoContent();
         n.mini = mini;
         n.compact = compact;
-        dismissDrag = 0f;
         n.title = title == null ? "" : title;
         n.sub = subtitle == null ? "" : subtitle;
         n.icon = icon;
@@ -578,6 +576,8 @@ public class DiagonalView extends View {
             invalidate();
             return;
         }
+        cancelDismissAnim();   // only real new content stops a dismiss in progress
+        dismissDrag = 0f;
         boolean onlyText = n.music == infoNow.music && n.icon == infoNow.icon && color == infoColorTo;
         infoColorFrom = currentInfoColor();
         infoColorTo = color;
@@ -1265,7 +1265,8 @@ public class DiagonalView extends View {
         private boolean dismissSwipe(float tx, float ty) {
             if (!downOnTabletAny || !tabletDismissable || tx + ty <= 0) return false;
             if (Math.abs(tx - ty) > Math.abs(tx + ty) * 2.4f) return false;   // strictly along: paging / corner
-            if (getWidth() > getHeight()) return ty > 0 && ty > Math.abs(tx) * 1.3f;
+            // landscape: straight down pages the tablet, so dismiss is the down-right diagonal (across the stripes)
+            if (getWidth() > getHeight()) return tx > 0 && ty > 0 && Math.abs(tx + ty) > Math.abs(tx - ty) * 2.4f;
             return !(Math.abs(tx) > Math.abs(ty) * 1.3f);
         }
 
