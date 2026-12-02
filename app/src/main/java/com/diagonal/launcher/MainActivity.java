@@ -154,6 +154,10 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
         homeButton.setOnClickListener(v -> diagonal.animateToCenter());
         homeButton.setOnLongClickListener(v -> { toggleFocus(); return true; });
         focusMode = prefs.getBoolean("focus", false);
+        applyTabletBackground();
+        try {
+            getSystemService(android.hardware.camera2.CameraManager.class).registerTorchCallback(torchWatch, main);
+        } catch (RuntimeException ignored) { }
         diagonal.setHapticScroll(prefs.getBoolean(KEY_HAPTIC_SCROLL, true));
         if (focusMode) homeButton.setText("◎");
         FrameLayout.LayoutParams hp = new FrameLayout.LayoutParams(size, size, Gravity.BOTTOM | Gravity.START);
@@ -358,6 +362,11 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (panels.onActivityResult(requestCode, resultCode, data)) return;   // Android widgets: bind / configure
+        if (requestCode == 63 && resultCode == RESULT_OK && data != null && data.getData() != null) {
+            saveTabletImage(data.getData());
+            return;
+        }
         if ((requestCode == 61 || requestCode == 62) && resultCode == RESULT_OK && data != null && data.getData() != null) {
             if (requestCode == 61) exportSettings(data.getData()); else importSettings(data.getData());
             return;
@@ -542,6 +551,7 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
     protected void onPause() {
         super.onPause();
         resumed = false;
+        stopShake();
         diagonal.cancelPendingTap();   // a tap just before Home must not open the app afterwards
         quietOff();      // pop-ups behave normally everywhere else
         main.removeCallbacks(hideBannerLater);
@@ -563,7 +573,8 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
             main.postDelayed(this::maybeAskGestureNav, 300);
         }
         if (!onboarding) askFirstRunPermissions();
-        panels.refreshCalendar();   // the next event on the clock page stays current
+        panels.refreshCalendar();
+        startShake();   // the next event on the clock page stays current
     }
 
     private boolean onboardingDialogShowing() { return shownDialog != null && shownDialog.isShowing(); }
@@ -650,6 +661,7 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
 
     /** Marker for the clock page of the tablet. */
     private static final Object CLOCK = new Object();
+    private static final Object WEATHER = new Object();
 
     /**
      * Tablet pages: players first (the one playing leads), then the clock, then notifications.
@@ -662,6 +674,7 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
             for (InfoHub.Media m : info.allMedia) if (m.controller != info.media.controller) out.add(m);
         }
         out.add(CLOCK);
+        if (info.hourly != null && !info.hourly.isEmpty()) out.add(WEATHER);   // forecast for the next hours
         NotifService svc = NotifService.instance;
         if (svc != null) {
             android.service.notification.StatusBarNotification[] all = null;
@@ -852,6 +865,7 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
             diagonal.setAlbumTheme(0, 0);
         }
         diagonal.setNotificationCounts(focusMode ? new HashMap<>() : notificationCounts());
+        updateSkyAndNight();
         InfoHub.Media anyMedia = info.media;
         diagonal.setMediaPackage(anyMedia != null ? anyMedia.pkg : null, anyMedia != null && anyMedia.playing);
 
@@ -876,6 +890,9 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
             diagonal.setInfo(pm.title, notifLine != null ? notifLine : pm.artist, small, c,
                     ColorExtractor.textColorFor(c), true, pm.playing);
             diagonal.setMusicPosition(pm.position, pm.updateTime, pm.speed, pm.duration);
+        } else if (currentPage == WEATHER) {
+            String title = info.weather.isEmpty() ? info.time() : info.weather;
+            diagonal.setInfo(title, info.hourly, null, 0xFF16161C, 0xFFFFFFFF);
         } else if (currentPage instanceof NotifList.Item) {
             NotifList.Item it = (NotifList.Item) currentPage;
             AppEntry app = appFor(it.pkg);
@@ -957,6 +974,12 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
         }
         folderEntries.clear();
         folderEntries.putAll(keep);
+        Map<String, List<AppEntry>> icons = new HashMap<>();
+        for (Map.Entry<String, AppEntry> e2 : out.entrySet()) {
+            AppEntry member = byKey.get(e2.getKey());
+            if (member != null) icons.computeIfAbsent(e2.getValue().folderId, k -> new ArrayList<>()).add(member);
+        }
+        diagonal.setFolderIcons(icons);   // a row of the folder's icons on its stripe
         return out;
     }
 
@@ -1146,6 +1169,200 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
                 }).show();
     }
 
+    // ---- tablet background, sky, night tint ----
+
+    static final String KEY_TABLET_BG = "tablet_bg";
+    static final String KEY_NIGHT = "night_tint";
+    static final String KEY_SHAKE = "shake_torch";
+
+    private void updateSkyAndNight() {
+        java.util.Calendar cal = java.util.Calendar.getInstance();
+        int m = cal.get(java.util.Calendar.HOUR_OF_DAY) * 60 + cal.get(java.util.Calendar.MINUTE);
+        int sr = info.sunriseMin, ss = info.sunsetMin;
+        if (ss <= sr) { sr = 360; ss = 1080; }
+        boolean day = m >= sr && m < ss;
+        float pos = day ? (m - sr) / (float) (ss - sr)
+                : ((m - ss + 1440) % 1440) / (float) (1440 - (ss - sr));
+        diagonal.setTabletSky(info.skyKind(), pos, day);
+        // night: calmer, warmer screen from 22:00 to 06:00 (soft ramps around)
+        float night = 0f;
+        if (prefs.getBoolean(KEY_NIGHT, true)) {
+            if (m >= 22 * 60 || m < 6 * 60) night = 1f;
+            else if (m >= 21 * 60) night = (m - 21 * 60) / 60f;
+            else if (m < 7 * 60) night = 1f - (m - 6 * 60) / 60f;
+        }
+        diagonal.setNightTint(night);
+    }
+
+    private void applyTabletBackground() {
+        int mode = prefs.getInt(KEY_TABLET_BG, TabletBg.NONE);
+        Bitmap img = null;
+        if (mode == TabletBg.IMAGE) {
+            java.io.File f = new java.io.File(getFilesDir(), "tablet_bg.jpg");
+            if (f.exists()) img = android.graphics.BitmapFactory.decodeFile(f.getPath());
+            if (img == null) mode = TabletBg.NONE;
+        }
+        diagonal.setTabletBackground(mode, img);
+    }
+
+    private void chooseTabletBackground() {
+        String[] names = getResources().getStringArray(R.array.tablet_bgs);
+        int[] modes = {TabletBg.NONE, TabletBg.IMAGE, TabletBg.SKY, TabletBg.TECH, TabletBg.AURORA, TabletBg.WAVES, TabletBg.STARS};
+        int cur = prefs.getInt(KEY_TABLET_BG, TabletBg.NONE), sel = 0;
+        for (int i = 0; i < modes.length; i++) if (modes[i] == cur) sel = i;
+        shownDialog = dialog().setTitle(R.string.tablet_bg)
+                .setSingleChoiceItems(names, sel, (d, w) -> {
+                    d.dismiss();
+                    if (modes[w] == TabletBg.IMAGE) {
+                        try {
+                            startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                                    .addCategory(Intent.CATEGORY_OPENABLE).setType("image/*"), 63);
+                        } catch (RuntimeException e) { Toast.makeText(this, R.string.backup_failed, Toast.LENGTH_SHORT).show(); }
+                        return;
+                    }
+                    prefs.edit().putInt(KEY_TABLET_BG, modes[w]).apply();
+                    applyTabletBackground();
+                    tabletPage = pagesIndexOfClock();   // show it right away
+                    currentPageId = null;
+                    updateInfoStripe();
+                }).show();
+    }
+
+    private int pagesIndexOfClock() {
+        List<Object> p = tabletPages();
+        int i = p.indexOf(CLOCK);
+        return Math.max(0, i);
+    }
+
+    /** Copy the picked photo (scaled to the screen) into our files: the picker's permission is temporary. */
+    private void saveTabletImage(Uri uri) {
+        worker.execute(() -> {
+            try {
+                android.graphics.BitmapFactory.Options o = new android.graphics.BitmapFactory.Options();
+                o.inJustDecodeBounds = true;
+                try (java.io.InputStream in = getContentResolver().openInputStream(uri)) { android.graphics.BitmapFactory.decodeStream(in, null, o); }
+                int target = Math.max(getResources().getDisplayMetrics().widthPixels, 720);
+                int sample = 1;
+                while (Math.max(o.outWidth, o.outHeight) / (sample * 2) >= target) sample *= 2;
+                o = new android.graphics.BitmapFactory.Options();
+                o.inSampleSize = sample;
+                Bitmap b;
+                try (java.io.InputStream in = getContentResolver().openInputStream(uri)) { b = android.graphics.BitmapFactory.decodeStream(in, null, o); }
+                if (b == null) throw new java.io.IOException("decode");
+                try (java.io.OutputStream out = new java.io.FileOutputStream(new java.io.File(getFilesDir(), "tablet_bg.jpg"))) {
+                    b.compress(Bitmap.CompressFormat.JPEG, 88, out);
+                }
+                main.post(() -> {
+                    if (isDestroyed()) return;
+                    prefs.edit().putInt(KEY_TABLET_BG, TabletBg.IMAGE).apply();
+                    applyTabletBackground();
+                    tabletPage = pagesIndexOfClock();
+                    currentPageId = null;
+                    updateInfoStripe();
+                });
+            } catch (Exception e) {
+                main.post(() -> Toast.makeText(this, R.string.backup_failed, Toast.LENGTH_SHORT).show());
+            }
+        });
+    }
+
+    // ---- shake the phone: torch ----
+
+    private android.hardware.SensorManager sensors;
+    private long shakeAt, lastShakePeak;
+    private int shakePeaks;
+    private boolean myTorch;
+
+    private final android.hardware.SensorEventListener shakeListener = new android.hardware.SensorEventListener() {
+        @Override public void onSensorChanged(android.hardware.SensorEvent e) {
+            float x = e.values[0], y = e.values[1], z = e.values[2];
+            double g = Math.sqrt(x * x + y * y + z * z) / android.hardware.SensorManager.GRAVITY_EARTH;
+            long now = android.os.SystemClock.uptimeMillis();
+            if (g < 2.4) return;
+            if (now - lastShakePeak < 120) return;              // same jolt
+            shakePeaks = now - lastShakePeak < 700 ? shakePeaks + 1 : 1;
+            lastShakePeak = now;
+            if (shakePeaks >= 2 && now - shakeAt > 1500) {      // two strong jolts: a shake
+                shakeAt = now;
+                shakePeaks = 0;
+                toggleTorch();
+            }
+        }
+        @Override public void onAccuracyChanged(android.hardware.Sensor s, int a) { }
+    };
+
+    private void toggleTorch() {
+        try {
+            android.hardware.camera2.CameraManager cm = getSystemService(android.hardware.camera2.CameraManager.class);
+            for (String id : cm.getCameraIdList()) {
+                Boolean flash = cm.getCameraCharacteristics(id).get(android.hardware.camera2.CameraCharacteristics.FLASH_INFO_AVAILABLE);
+                Integer facing = cm.getCameraCharacteristics(id).get(android.hardware.camera2.CameraCharacteristics.LENS_FACING);
+                if (Boolean.TRUE.equals(flash) && facing != null && facing == android.hardware.camera2.CameraCharacteristics.LENS_FACING_BACK) {
+                    myTorch = !myTorch;
+                    cm.setTorchMode(id, myTorch);
+                    diagonal.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);
+                    return;
+                }
+            }
+        } catch (Exception ignored) { }
+    }
+
+    private final android.hardware.camera2.CameraManager.TorchCallback torchWatch =
+            new android.hardware.camera2.CameraManager.TorchCallback() {
+                @Override public void onTorchModeChanged(String id, boolean on) { myTorch = on; }
+            };
+
+    private void startShake() {
+        if (!prefs.getBoolean(KEY_SHAKE, true)) return;
+        if (sensors == null) sensors = getSystemService(android.hardware.SensorManager.class);
+        if (sensors == null) return;
+        android.hardware.Sensor acc = sensors.getDefaultSensor(android.hardware.Sensor.TYPE_ACCELEROMETER);
+        if (acc != null) sensors.registerListener(shakeListener, acc, android.hardware.SensorManager.SENSOR_DELAY_UI);
+    }
+
+    private void stopShake() {
+        if (sensors != null) sensors.unregisterListener(shakeListener);
+    }
+
+    // ---- icon packs ----
+
+    static final String KEY_ICON_PACK = "icon_pack";
+    private volatile IconPacks.IconPack loadedPack;
+    private volatile String loadedPackName;
+
+    /** The chosen pack (loaded lazily on the loader thread), or null. */
+    private IconPacks.IconPack iconPack() {
+        String want = prefs.getString(KEY_ICON_PACK, "");
+        if (want.isEmpty()) return null;
+        if (!want.equals(loadedPackName)) {
+            loadedPack = IconPacks.load(this, want);
+            loadedPackName = want;
+        }
+        return loadedPack;
+    }
+
+    private void chooseIconPack() {
+        List<String[]> packs = IconPacks.installed(this);
+        String[] names = new String[packs.size() + 1];
+        names[0] = getString(R.string.icon_pack_none);
+        String cur = prefs.getString(KEY_ICON_PACK, "");
+        int sel = 0;
+        for (int i = 0; i < packs.size(); i++) {
+            names[i + 1] = packs.get(i)[1];
+            if (packs.get(i)[0].equals(cur)) sel = i + 1;
+        }
+        AlertDialog.Builder b = dialog().setTitle(R.string.icon_pack)
+                .setSingleChoiceItems(names, sel, (d, w) -> {
+                    d.dismiss();
+                    prefs.edit().putString(KEY_ICON_PACK, w == 0 ? "" : packs.get(w - 1)[0]).apply();
+                    cache.clear();          // every icon is redrawn with the new pack
+                    loadGeneration++;
+                    loadApps();
+                });
+        if (packs.isEmpty()) b.setMessage(R.string.icon_pack_get);
+        shownDialog = b.show();
+    }
+
     private boolean focusMode;
 
     /** Saved theme, clamped (a backup from a newer version may hold an index we don't have). */
@@ -1243,6 +1460,8 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
     void showLauncherSettings() {
         String[] rows = {
                 getString(R.string.theme) + ": " + getResources().getStringArray(R.array.themes)[themeIndex()],
+                getString(R.string.tablet_bg),
+                getString(R.string.icon_pack),
                 getString(R.string.set_toggles),
                 getString(R.string.set_notif_access),
                 getString(R.string.alert_region),
@@ -1251,8 +1470,11 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
                 getString(isDefaultHome() ? R.string.home_is_default : R.string.make_home_title)};
         shownDialog = dialog().setTitle(R.string.app_name)
                 .setItems(rows, (d, which) -> {
-                    if (which == 0) chooseTheme();
-                    else if (which == 1) showLauncherToggles();
+                    if (which == 0) { chooseTheme(); return; }
+                    if (which == 1) { chooseTabletBackground(); return; }
+                    if (which == 2) { chooseIconPack(); return; }
+                    which -= 2;
+                    if (which == 1) showLauncherToggles();
                     else if (which == 2) openNotificationAccess();
                     else if (which == 3) chooseAlertRegion();
                     else if (which == 4) {
@@ -1270,11 +1492,12 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
         String[] items = {getString(R.string.set_hide_status), getString(R.string.set_lock_snapshot),
                 getString(R.string.set_quick_one), getString(R.string.set_widgets_one), getString(R.string.set_swap_swipes),
                 getString(R.string.set_album_theme), getString(R.string.set_smart_order),
-                getString(R.string.set_haptic_scroll)};
+                getString(R.string.set_haptic_scroll), getString(R.string.set_night), getString(R.string.set_shake)};
         boolean[] checked = {prefs.getBoolean(KEY_HIDE_STATUS, true), prefs.getBoolean(KEY_LOCK_SNAPSHOT, false),
                 prefs.getBoolean(Panels.KEY_QUICK_ONE, false), prefs.getBoolean(Panels.KEY_WIDGETS_ONE, false),
                 prefs.getBoolean(Panels.KEY_SWAP_SWIPES, false), prefs.getBoolean(KEY_ALBUM_THEME, false),
-                prefs.getBoolean(KEY_SMART_ORDER, true), prefs.getBoolean(KEY_HAPTIC_SCROLL, true)};
+                prefs.getBoolean(KEY_SMART_ORDER, true), prefs.getBoolean(KEY_HAPTIC_SCROLL, true),
+                prefs.getBoolean(KEY_NIGHT, true), prefs.getBoolean(KEY_SHAKE, true)};
         shownDialog = dialog().setTitle(R.string.set_toggles)
                 .setMultiChoiceItems(items, checked, (d, which, on) -> {
                     if (which == 0) { prefs.edit().putBoolean(KEY_HIDE_STATUS, on).apply(); applySystemBars(); }
@@ -1287,6 +1510,8 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
                     else if (which == 5) { prefs.edit().putBoolean(KEY_ALBUM_THEME, on).apply(); updateInfoStripe(); }
                     else if (which == 6) { prefs.edit().putBoolean(KEY_SMART_ORDER, on).apply(); rearrange(false); }
                     else if (which == 7) { prefs.edit().putBoolean(KEY_HAPTIC_SCROLL, on).apply(); diagonal.setHapticScroll(on); }
+                    else if (which == 8) { prefs.edit().putBoolean(KEY_NIGHT, on).apply(); updateSkyAndNight(); }
+                    else if (which == 9) { prefs.edit().putBoolean(KEY_SHAKE, on).apply(); if (on) startShake(); else stopShake(); }
                 })
                 .setPositiveButton(android.R.string.ok, null)
                 .show();
@@ -2311,14 +2536,13 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
         }
         Collections.reverse(usageSide);              // most used ends up next to the home apps
 
-        List<AppEntry> alphaSide = new ArrayList<>();
-        Set<String> placedA = new HashSet<>();
-        for (AppEntry a : apps) {                    // home apps stay findable in A–Z (not in "by usage")
-            AppEntry f = folderOfKey.get(a.key);
-            if (f == null) alphaSide.add(a);
-            else if (placedA.add(f.folderId)) alphaSide.add(f);
-        }
+        // A–Z: folders come first (right after home), then every app A–Z — apps in folders too,
+        // so the alphabet stays complete
+        List<AppEntry> alphaSide = new ArrayList<>(apps);   // home apps stay findable in A–Z
         alphaSide.sort((a, b) -> collator.compare(a.label, b.label));
+        List<AppEntry> folderList = new ArrayList<>(folderEntries.values());
+        folderList.sort((a, b) -> collator.compare(a.label, b.label));
+        alphaSide.addAll(0, folderList);
         alphaSide.addAll(0, installingApps);         // apps being installed: right next to home
         long nowMs = System.currentTimeMillis();
         if (selfInstalledAt == 0) {
@@ -2406,9 +2630,14 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
                     list.add(cached);
                     continue;
                 }
-                Drawable d = info.getIcon(0);
-                if (d == null) d = getPackageManager().getDefaultActivityIcon();
-                Bitmap icon = toBitmap(d, iconPx);
+                Bitmap icon = null;
+                IconPacks.IconPack pack = iconPack();
+                if (pack != null) icon = pack.iconFor(cn, iconPx);   // the chosen icon pack first
+                if (icon == null) {
+                    Drawable d = info.getIcon(0);
+                    if (d == null) d = getPackageManager().getDefaultActivityIcon();
+                    icon = toBitmap(d, iconPx);
+                }
                 ColorExtractor.Result r = ColorExtractor.analyze(icon);
                 AppEntry e = new AppEntry(cn, label, r.glyph, r.color, r.textColor);
                 e.glyph = r.isGlyph;

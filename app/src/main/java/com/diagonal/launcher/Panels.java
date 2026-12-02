@@ -86,6 +86,9 @@ final class Panels {
         this.prefs = prefs;
         dp = act.getResources().getDisplayMetrics().density;
 
+        // ---- Android widgets (other apps' AppWidgets inside our cards) -------
+        initWidgetHost();
+
         // ---- widget window (staircase of own cards) ------------------------
         widgets = new WidgetPanel(act);
         widgets.setOnEmptyTap(() -> widgets.setLevel(prefs.getBoolean(KEY_WIDGETS_ONE, false) ? 0 : widgets.level() - 1));
@@ -156,6 +159,10 @@ final class Panels {
     void onDestroy() {
         destroyed = true;
         shortcutWorker.shutdownNow();
+        if (widgetHost != null && hostListening) {
+            try { widgetHost.stopListening(); } catch (RuntimeException ignored) { }
+            hostListening = false;
+        }
         try { act.getSystemService(CameraManager.class).unregisterTorchCallback(torchCallback); }
         catch (RuntimeException ignored) { }
     }
@@ -171,9 +178,17 @@ final class Panels {
         notifList.setSideInsets(left, right);
     }
 
-    void onStart() { refreshShortcuts(); }
+    void onStart() {
+        refreshShortcuts();
+        startWidgetHost();
+    }
 
-    void onStop() { }
+    void onStop() {
+        if (widgetHost != null && hostListening) {
+            try { widgetHost.stopListening(); } catch (RuntimeException ignored) { }
+            hostListening = false;
+        }
+    }
 
     boolean isOpen() { return quick.level() > 0 || widgets.level() > 0; }
 
@@ -744,6 +759,7 @@ final class Panels {
             case "alarm": return act.getString(R.string.card_alarm);
             case "notes": return act.getString(R.string.card_notes);
             default: {
+                if (id.startsWith(WIDGET_PREFIX)) return widgetName(id);
                 AppEntry a = id.startsWith("app:") ? act.appFor(id.substring(4)) : null;
                 return a != null ? a.label : id;
             }
@@ -756,6 +772,7 @@ final class Panels {
         String saved = prefs.getString(KEY_CARDS, "player,chats,claude");
         for (String id : saved.split(",")) {
             if (id.startsWith("app:") && !cardViews.containsKey(id) && !buildAppCard(id)) continue;
+            if (id.startsWith(WIDGET_PREFIX) && !cardViews.containsKey(id) && !buildWidgetCard(id)) continue;
             if (cardViews.containsKey(id) && !out.contains(id)) out.add(id);
         }
         return out;
@@ -778,6 +795,7 @@ final class Panels {
         for (String id : prefs.getString(KEY_CARDS, "").split(",")) {
             if (id.startsWith("app:") && !cardViews.containsKey(id)) changed = true;
         }
+        if (checkWidgetCards()) changed = true;
         if (changed) arrangeCards();
     }
 
@@ -788,7 +806,8 @@ final class Panels {
         List<String> out = new ArrayList<>(ids);
         // keep app widgets whose app can't be found right now (disabled / updating)
         for (String id : prefs.getString(KEY_CARDS, "").split(",")) {
-            if (id.startsWith("app:") && !cardViews.containsKey(id) && !out.contains(id)) out.add(id);
+            if ((id.startsWith("app:") || id.startsWith(WIDGET_PREFIX))
+                    && !cardViews.containsKey(id) && !out.contains(id)) out.add(id);
         }
         prefs.edit().putString(KEY_CARDS, TextUtils.join(",", out)).apply();
     }
@@ -836,8 +855,14 @@ final class Panels {
             labels.add(act.getString(R.string.card_to_corner));
             actions.add(() -> { order.remove(i); order.add(0, id); saveOrder(order); arrangeCards(); });
         }
+        if (id.startsWith(WIDGET_PREFIX)) addWidgetMenu(id, labels, actions);
         labels.add(act.getString(R.string.card_remove));
-        actions.add(() -> { order.remove(id); saveOrder(order); arrangeCards(); });
+        actions.add(() -> {
+            order.remove(id);
+            saveOrder(order);
+            if (id.startsWith(WIDGET_PREFIX)) removeWidget(id);
+            arrangeCards();
+        });
         labels.add(act.getString(R.string.card_add).replace("+", "").trim());
         actions.add(this::addCardDialog);
         act.showDialog(new AlertDialog.Builder(act, android.R.style.Theme_DeviceDefault_Dialog_Alert)
@@ -856,10 +881,12 @@ final class Panels {
         List<String> names = new ArrayList<>();
         for (String id : missing) names.add(cardName(id));
         names.add(act.getString(R.string.card_other_app));
+        names.add(act.getString(R.string.w_android_widget));
         act.showDialog(new AlertDialog.Builder(act, android.R.style.Theme_DeviceDefault_Dialog_Alert)
                 .setTitle(act.getString(R.string.card_add))
                 .setItems(names.toArray(new String[0]), (d, w) -> {
                     if (w < missing.size()) { addCardId(missing.get(w)); return; }
+                    if (w == missing.size() + 1) { pickAndroidWidget(); return; }
                     act.pickApp(act.getString(R.string.card_other_app), app -> {
                         if (app != null) addCardId("app:" + app.component.getPackageName());
                     });
@@ -1449,5 +1476,382 @@ final class Panels {
             Intent open = act.getPackageManager().getLaunchIntentForPackage(si.getPackage());
             if (open != null) act.startFirst(open);
         }
+    }
+
+    // ---- Android widgets (other apps' AppWidgets in Diagonal cards) -------
+
+    static final String WIDGET_PREFIX = "widget:";
+    private static final int RC_BIND = 7101, RC_CONFIGURE = 7102, RC_RECONFIGURE = 7103;
+    private static final String KEY_WIDGET_PENDING = "w_pending";
+    private static final String KEY_WIDGET_SIZE = "w_size_";
+    private android.appwidget.AppWidgetManager widgetManager;
+    private AppWidgetCard.Host widgetHost;
+    private boolean hostListening, orphansChecked;
+    private final java.util.Map<String, android.appwidget.AppWidgetProviderInfo> widgetInfos = new java.util.HashMap<>();
+
+    private void initWidgetHost() {
+        try {
+            widgetManager = android.appwidget.AppWidgetManager.getInstance(act);
+            widgetHost = new AppWidgetCard.Host(act);
+            widgetHost.setOnProvidersChanged(() -> act.runOnUiThread(() -> {
+                if (!destroyed && widgets != null && checkWidgetCards()) arrangeCards();
+            }));
+        } catch (RuntimeException e) {
+            widgetManager = null;
+            widgetHost = null;
+        }
+    }
+
+    private void startWidgetHost() {
+        if (widgetHost == null) return;
+        if (!hostListening) {
+            try { widgetHost.startListening(); hostListening = true; } catch (RuntimeException ignored) { }
+        }
+        if (!orphansChecked) {
+            orphansChecked = true;
+            deleteOrphanWidgets();
+        }
+        if (checkWidgetCards()) arrangeCards();
+    }
+
+    /** Ids bound to our host that no card uses any more (e.g. a crash during adding). */
+    private void deleteOrphanWidgets() {
+        try {
+            int pending = prefs.getInt(KEY_WIDGET_PENDING, -1);
+            java.util.Set<String> used = new java.util.HashSet<>(
+                    java.util.Arrays.asList(prefs.getString(KEY_CARDS, "").split(",")));
+            for (int wid : widgetHost.getAppWidgetIds()) {
+                if (wid != pending && !used.contains(WIDGET_PREFIX + wid)) widgetHost.deleteAppWidgetId(wid);
+            }
+        } catch (RuntimeException ignored) { }
+    }
+
+    private static int widgetId(String id) {
+        try { return Integer.parseInt(id.substring(WIDGET_PREFIX.length())); }
+        catch (RuntimeException e) { return -1; }
+    }
+
+    private android.appwidget.AppWidgetProviderInfo widgetInfo(int wid) {
+        if (widgetManager == null || wid < 0) return null;
+        try { return widgetManager.getAppWidgetInfo(wid); } catch (RuntimeException e) { return null; }
+    }
+
+    /** Builds the card for "widget:<appWidgetId>"; false when the widget is gone (app removed, id invalid). */
+    private boolean buildWidgetCard(String id) {
+        if (widgetHost == null) return false;
+        int wid = widgetId(id);
+        android.appwidget.AppWidgetProviderInfo info = widgetInfo(wid);
+        if (info == null) return false;
+        SlantCard card = new SlantCard(act, 0x14FFFFFF);   // barely tinted: the widget's own look shows
+        card.setOrientation(LinearLayout.VERTICAL);
+        int pad = Math.round(4 * dp);
+        card.setPadding(pad, pad, pad, pad);
+        View content;
+        try {
+            android.appwidget.AppWidgetHostView hv = widgetHost.createView(act, wid, info);
+            if (hv instanceof AppWidgetCard.HostView) {
+                AppWidgetCard.HostView v = (AppWidgetCard.HostView) hv;
+                v.setOnLongPress(() -> cardMenu(id));
+                // a first guess at the size, so the provider can pick its layout before layout happens
+                int wPx = act.getResources().getDisplayMetrics().widthPixels - Math.round(32 * dp);
+                v.sendSize(wPx, Math.round((widgetHeightDp(wid, info) - 8) * dp));
+            }
+            content = hv;
+        } catch (RuntimeException e) {
+            content = AppWidgetCard.errorView(act);
+            content.setOnLongClickListener(x -> { cardMenu(id); return true; });
+        }
+        card.addView(content, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        card.setOnLongClickListener(x -> { cardMenu(id); return true; });
+        widgetInfos.put(id, info);
+        cardViews.put(id, card);
+        cardHeights.put(id, widgetHeightDp(wid, info));
+        return true;
+    }
+
+    private static int clamp(int v, int lo, int hi) { return Math.max(lo, Math.min(hi, v)); }
+
+    /** Card height (dp) from the provider's minimum size and the user's choice (small / medium / large). */
+    private int widgetHeightDp(int wid, android.appwidget.AppWidgetProviderInfo info) {
+        int minH = Math.round(info.minHeight / dp);
+        int resH = info.minResizeHeight > 0 ? Math.round(info.minResizeHeight / dp) : minH;
+        int def = clamp(minH + 24, 110, 300);
+        int small = clamp(Math.min(resH + 24, def - 30), 90, def);
+        int large = clamp(Math.round(def * 1.6f), def + 60, 440);
+        switch (prefs.getInt(KEY_WIDGET_SIZE + wid, 1)) {
+            case 0: return small;
+            case 2: return large;
+            default: return def;
+        }
+    }
+
+    /** Drops cards whose widget vanished or changed provider, notices ones that came back. True if changed. */
+    private boolean checkWidgetCards() {
+        if (widgetHost == null) return false;
+        boolean changed = false;
+        for (String id : new ArrayList<>(cardViews.keySet())) {
+            if (!id.startsWith(WIDGET_PREFIX)) continue;
+            android.appwidget.AppWidgetProviderInfo now = widgetInfo(widgetId(id));
+            android.appwidget.AppWidgetProviderInfo was = widgetInfos.get(id);
+            if (now == null || was == null || !now.provider.equals(was.provider)) {
+                View v = cardViews.remove(id);
+                if (v != null && v.getParent() != null) ((ViewGroup) v.getParent()).removeView(v);
+                cardHeights.remove(id);
+                widgetInfos.remove(id);
+                changed = true;
+            }
+        }
+        for (String id : prefs.getString(KEY_CARDS, "").split(",")) {
+            if (id.startsWith(WIDGET_PREFIX) && !cardViews.containsKey(id) && widgetInfo(widgetId(id)) != null) changed = true;
+        }
+        return changed;
+    }
+
+    private String widgetName(String id) {
+        android.appwidget.AppWidgetProviderInfo info = widgetInfos.get(id);
+        if (info == null) info = widgetInfo(widgetId(id));
+        if (info != null) {
+            try {
+                String l = info.loadLabel(act.getPackageManager());
+                if (l != null && !l.isEmpty()) return l;
+            } catch (RuntimeException ignored) { }
+        }
+        return act.getString(R.string.w_android_widget);
+    }
+
+    /** Extra long-press menu entries of a widget card: size and (when supported) its settings. */
+    private void addWidgetMenu(String id, List<String> labels, List<Runnable> actions) {
+        int wid = widgetId(id);
+        int cur = prefs.getInt(KEY_WIDGET_SIZE + wid, 1);
+        int[] names = {R.string.w_size_small, R.string.w_size_medium, R.string.w_size_large};
+        for (int k = 0; k < 3; k++) {
+            final int size = k;
+            labels.add((k == cur ? "• " : "") + act.getString(names[k]));
+            actions.add(() -> {
+                prefs.edit().putInt(KEY_WIDGET_SIZE + wid, size).apply();
+                android.appwidget.AppWidgetProviderInfo info = widgetInfos.get(id);
+                if (info != null) cardHeights.put(id, widgetHeightDp(wid, info));
+                arrangeCards();
+            });
+        }
+        android.appwidget.AppWidgetProviderInfo info = widgetInfos.get(id);
+        if (Build.VERSION.SDK_INT >= 28 && info != null && info.configure != null
+                && (info.widgetFeatures & android.appwidget.AppWidgetProviderInfo.WIDGET_FEATURE_RECONFIGURABLE) != 0) {
+            labels.add(act.getString(R.string.w_settings));
+            actions.add(() -> {
+                try { widgetHost.startAppWidgetConfigureActivityForResult(act, wid, 0, RC_RECONFIGURE, null); }
+                catch (RuntimeException ignored) { }
+            });
+        }
+    }
+
+    private void removeWidget(String id) {
+        int wid = widgetId(id);
+        View v = cardViews.remove(id);
+        if (v != null && v.getParent() != null) ((ViewGroup) v.getParent()).removeView(v);
+        cardHeights.remove(id);
+        widgetInfos.remove(id);
+        prefs.edit().remove(KEY_WIDGET_SIZE + wid).apply();
+        if (widgetHost != null && wid >= 0) {
+            try { widgetHost.deleteAppWidgetId(wid); } catch (RuntimeException ignored) { }
+        }
+    }
+
+    private static final class WidgetChoice {
+        android.appwidget.AppWidgetProviderInfo info;
+        String label, app, size;
+        android.graphics.drawable.Drawable preview, appIcon;
+    }
+
+    /** "Android widget…": every installed widget provider, grouped by app (loaded off the UI thread). */
+    private void pickAndroidWidget() {
+        if (widgetHost == null || destroyed) return;
+        final int density = act.getResources().getDisplayMetrics().densityDpi;
+        try {
+            shortcutWorker.execute(() -> {
+                List<WidgetChoice> out = new ArrayList<>();
+                try {
+                    android.content.pm.PackageManager pm = act.getPackageManager();
+                    java.util.Map<String, String> appLabels = new java.util.HashMap<>();
+                    java.util.Map<String, android.graphics.drawable.Drawable> appIcons = new java.util.HashMap<>();
+                    for (android.appwidget.AppWidgetProviderInfo info : widgetManager.getInstalledProviders()) {
+                        if (destroyed) return;
+                        WidgetChoice c = new WidgetChoice();
+                        c.info = info;
+                        String pkg = info.provider.getPackageName();
+                        try { c.label = info.loadLabel(pm); } catch (RuntimeException e) { c.label = null; }
+                        if (c.label == null) c.label = info.provider.getShortClassName();
+                        if (!appLabels.containsKey(pkg)) {
+                            String al = pkg;
+                            android.graphics.drawable.Drawable ai = null;
+                            try {
+                                android.content.pm.ApplicationInfo a = pm.getApplicationInfo(pkg, 0);
+                                al = String.valueOf(pm.getApplicationLabel(a));
+                                ai = pm.getApplicationIcon(a);
+                            } catch (Exception ignored) { }
+                            appLabels.put(pkg, al);
+                            appIcons.put(pkg, ai);
+                        }
+                        c.app = appLabels.get(pkg);
+                        c.appIcon = appIcons.get(pkg);
+                        try { c.preview = info.loadPreviewImage(act, density); } catch (RuntimeException | OutOfMemoryError e) { c.preview = null; }
+                        if (c.preview == null) {
+                            try { c.preview = info.loadIcon(act, density); } catch (RuntimeException e) { c.preview = null; }
+                        }
+                        int cw = (int) Math.ceil((info.minWidth / dp + 30) / 70f);
+                        int chh = (int) Math.ceil((info.minHeight / dp + 30) / 70f);
+                        if (Build.VERSION.SDK_INT >= 31 && info.targetCellWidth > 0 && info.targetCellHeight > 0) {
+                            cw = info.targetCellWidth;
+                            chh = info.targetCellHeight;
+                        }
+                        c.size = Math.max(1, cw) + " × " + Math.max(1, chh);
+                        out.add(c);
+                    }
+                } catch (RuntimeException ignored) { }
+                Collator col = Collator.getInstance();
+                out.sort((a, b) -> {
+                    int r = col.compare(a.app, b.app);
+                    if (r == 0) r = a.app.compareTo(b.app);
+                    if (r == 0) r = a.info.provider.getPackageName().compareTo(b.info.provider.getPackageName());
+                    return r != 0 ? r : col.compare(a.label, b.label);
+                });
+                act.runOnUiThread(() -> { if (!destroyed && !act.isFinishing()) showWidgetPicker(out); });
+            });
+        } catch (java.util.concurrent.RejectedExecutionException ignored) { }
+    }
+
+    private void showWidgetPicker(List<WidgetChoice> list) {
+        int pad = Math.round(18 * dp);
+        android.app.Dialog dlg = new android.app.Dialog(act, android.R.style.Theme_DeviceDefault_Dialog_NoActionBar);
+        LinearLayout box = new LinearLayout(act);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackground(new DiagonalBg(0xFF15151B, 26 * dp));
+        TextView head = text(20, 0xFFFFFFFF, true);
+        head.setText(act.getString(R.string.w_pick_title));
+        head.setPadding(pad, pad, pad, Math.round(10 * dp));
+        box.addView(head);
+        LinearLayout rows = new LinearLayout(act);
+        rows.setOrientation(LinearLayout.VERTICAL);
+        rows.setPadding(0, 0, 0, pad);
+        ScrollView sv = new ScrollView(act);
+        sv.addView(rows);
+        box.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                Math.round(act.getResources().getDisplayMetrics().heightPixels * 0.6f)));
+        if (list.isEmpty()) {
+            TextView none = text(15, 0xAAFFFFFF, false);
+            none.setText(act.getString(R.string.w_none));
+            none.setPadding(pad, pad, pad, pad);
+            rows.addView(none);
+        }
+        String lastPkg = null;
+        for (WidgetChoice c : list) {
+            String pkg = c.info.provider.getPackageName();
+            if (!pkg.equals(lastPkg)) {        // app header
+                lastPkg = pkg;
+                LinearLayout h = new LinearLayout(act);
+                h.setGravity(Gravity.CENTER_VERTICAL);
+                h.setPadding(pad, Math.round(14 * dp), pad, Math.round(4 * dp));
+                ImageView ic = new ImageView(act);
+                ic.setImageDrawable(c.appIcon);
+                int is = Math.round(26 * dp);
+                h.addView(ic, new LinearLayout.LayoutParams(is, is));
+                TextView t = text(16, 0xFFFFFFFF, true);
+                t.setText(c.app);
+                t.setPadding(Math.round(10 * dp), 0, 0, 0);
+                h.addView(t);
+                rows.addView(h);
+            }
+            LinearLayout r = new LinearLayout(act);
+            r.setGravity(Gravity.CENTER_VERTICAL);
+            r.setPadding(pad + Math.round(8 * dp), Math.round(6 * dp), pad, Math.round(6 * dp));
+            r.setBackground(act.getDrawable(android.R.drawable.list_selector_background));
+            ImageView pv = new ImageView(act);
+            pv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            pv.setImageDrawable(c.preview);
+            r.addView(pv, new LinearLayout.LayoutParams(Math.round(96 * dp), Math.round(64 * dp)));
+            LinearLayout texts = new LinearLayout(act);
+            texts.setOrientation(LinearLayout.VERTICAL);
+            texts.setPadding(Math.round(12 * dp), 0, 0, 0);
+            TextView name = text(15, 0xFFFFFFFF, false);
+            name.setSingleLine(false);
+            name.setMaxLines(2);
+            name.setText(c.label);
+            texts.addView(name);
+            TextView size = text(12, 0x88FFFFFF, false);
+            size.setText(c.size);
+            texts.addView(size);
+            r.addView(texts, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            r.setOnClickListener(v -> { dlg.dismiss(); bindWidget(c.info); });
+            rows.addView(r);
+        }
+        dlg.setContentView(box);
+        if (dlg.getWindow() != null) {
+            dlg.getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(0));
+            dlg.getWindow().setLayout(Math.round(Math.min(act.getResources().getDisplayMetrics().widthPixels - 32 * dp, 440 * dp)),
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+        }
+        dlg.show();
+    }
+
+    private void setPendingWidget(int wid) { prefs.edit().putInt(KEY_WIDGET_PENDING, wid).apply(); }
+
+    /** Adding was cancelled or failed: give the id back. */
+    private void cancelPendingWidget(int wid) {
+        prefs.edit().remove(KEY_WIDGET_PENDING).apply();
+        if (widgetHost != null && wid >= 0) {
+            try { widgetHost.deleteAppWidgetId(wid); } catch (RuntimeException ignored) { }
+        }
+    }
+
+    private void bindWidget(android.appwidget.AppWidgetProviderInfo info) {
+        if (widgetHost == null) return;
+        int wid;
+        try { wid = widgetHost.allocateAppWidgetId(); } catch (RuntimeException e) { return; }
+        setPendingWidget(wid);
+        boolean bound;
+        try { bound = widgetManager.bindAppWidgetIdIfAllowed(wid, info.getProfile(), info.provider, null); }
+        catch (RuntimeException e) { bound = false; }
+        if (bound) { configureOrAddWidget(wid); return; }
+        Intent i = new Intent(android.appwidget.AppWidgetManager.ACTION_APPWIDGET_BIND)
+                .putExtra(android.appwidget.AppWidgetManager.EXTRA_APPWIDGET_ID, wid)
+                .putExtra(android.appwidget.AppWidgetManager.EXTRA_APPWIDGET_PROVIDER, info.provider)
+                .putExtra(android.appwidget.AppWidgetManager.EXTRA_APPWIDGET_PROVIDER_PROFILE, info.getProfile());
+        try { act.startActivityForResult(i, RC_BIND); }
+        catch (RuntimeException e) { cancelPendingWidget(wid); }
+    }
+
+    /** Bound: run the provider's configuration screen if it has one, otherwise add the card right away. */
+    private void configureOrAddWidget(int wid) {
+        android.appwidget.AppWidgetProviderInfo info = widgetInfo(wid);
+        if (info == null) { cancelPendingWidget(wid); return; }
+        boolean optional = Build.VERSION.SDK_INT >= 31 && (info.widgetFeatures
+                & android.appwidget.AppWidgetProviderInfo.WIDGET_FEATURE_CONFIGURATION_OPTIONAL) != 0;
+        if (info.configure != null && !optional) {
+            try {
+                widgetHost.startAppWidgetConfigureActivityForResult(act, wid, 0, RC_CONFIGURE, null);
+                return;
+            } catch (RuntimeException ignored) { }   // can't open it: add the widget unconfigured
+        }
+        addWidgetCard(wid);
+    }
+
+    private void addWidgetCard(int wid) {
+        prefs.edit().remove(KEY_WIDGET_PENDING).apply();
+        prefs.edit().putInt(KEY_WIDGET_SIZE + wid, 1).apply();
+        addCardId(WIDGET_PREFIX + wid);
+    }
+
+    /** Results of the bind / configure screens (forwarded by MainActivity). True if it was ours. */
+    boolean onActivityResult(int requestCode, int resultCode, Intent data) {
+        if (requestCode != RC_BIND && requestCode != RC_CONFIGURE && requestCode != RC_RECONFIGURE) return false;
+        if (widgetHost == null || requestCode == RC_RECONFIGURE) return true;   // a reconfigured widget updates itself
+        int wid = prefs.getInt(KEY_WIDGET_PENDING, -1);
+        if (wid < 0 && data != null) wid = data.getIntExtra(android.appwidget.AppWidgetManager.EXTRA_APPWIDGET_ID, -1);
+        if (wid < 0) return true;
+        if (resultCode != android.app.Activity.RESULT_OK) { cancelPendingWidget(wid); return true; }
+        if (requestCode == RC_BIND) configureOrAddWidget(wid);
+        else addWidgetCard(wid);
+        return true;
     }
 }

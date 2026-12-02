@@ -156,4 +156,27 @@
     <string name="folder_name">Folder name</string>
     <string name="folder_rename">Rename</string>
     <string name="folder_ungroup">Ungroup (apps go back to the stripes)</string>
+    <string name="tablet_bg">Tablet background</string>
+    <string name="icon_pack">Icon pack</string>
+    <string name="icon_pack_none">App icons (no pack)</string>
+    <string name="icon_pack_get">No icon packs installed. Get any pack that supports Nova/ADW launchers from Google Play.</string>
+    <string name="set_night">Night mode: calmer, warmer screen from 22:00 to 06:00</string>
+    <string name="set_shake">Shake the phone twice to switch the torch</string>
+    <string-array name="tablet_bgs">
+        <item>Plain colour</item>
+        <item>Your photo…</item>
+        <item>Live sky (time + weather)</item>
+        <item>Tech</item>
+        <item>Aurora</item>
+        <item>Waves</item>
+        <item>Space</item>
+    </string-array>
+    <string name="w_android_widget">Android widget…</string>
+    <string name="w_pick_title">Choose a widget</string>
+    <string name="w_none">No widgets found</string>
+    <string name="w_error">Widget can\'t be shown</string>
+    <string name="w_size_small">Size: small</string>
+    <string name="w_size_medium">Size: medium</string>
+    <string name="w_size_large">Size: large</string>
+    <string name="w_settings">Widget settings</string>
 </resources>

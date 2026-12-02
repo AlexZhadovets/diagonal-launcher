@@ -156,4 +156,27 @@
     <string name="folder_name">Назва папки</string>
     <string name="folder_rename">Перейменувати</string>
     <string name="folder_ungroup">Розгрупувати (застосунки повернуться на смуги)</string>
+    <string name="tablet_bg">Фон планшета</string>
+    <string name="icon_pack">Набір іконок</string>
+    <string name="icon_pack_none">Іконки застосунків (без набору)</string>
+    <string name="icon_pack_get">Наборів іконок не встановлено. Підійде будь-який набір із Google Play з підтримкою Nova/ADW.</string>
+    <string name="set_night">Нічний режим: спокійніший, тепліший екран з 22:00 до 06:00</string>
+    <string name="set_shake">Двічі струснути телефон — ліхтарик</string>
+    <string-array name="tablet_bgs">
+        <item>Звичайний колір</item>
+        <item>Ваше фото…</item>
+        <item>Живе небо (час + погода)</item>
+        <item>Технічний</item>
+        <item>Полярне сяйво</item>
+        <item>Хвилі</item>
+        <item>Космос</item>
+    </string-array>
+    <string name="w_android_widget">Віджет Android…</string>
+    <string name="w_pick_title">Виберіть віджет</string>
+    <string name="w_none">Віджетів не знайдено</string>
+    <string name="w_error">Не вдалося показати віджет</string>
+    <string name="w_size_small">Розмір: малий</string>
+    <string name="w_size_medium">Розмір: середній</string>
+    <string name="w_size_large">Розмір: великий</string>
+    <string name="w_settings">Налаштування віджета</string>
 </resources>

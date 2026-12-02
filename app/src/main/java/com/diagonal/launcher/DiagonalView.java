@@ -149,6 +149,7 @@ public class DiagonalView extends View {
     public DiagonalView(Context context) {
         super(context);
         dp = getResources().getDisplayMetrics().density;
+        tabletBg = new TabletBg(dp);
 
         bandPaint.setStyle(Paint.Style.FILL);
         dividerPaint.setColor(0x55FFFFFF);
@@ -433,6 +434,7 @@ public class DiagonalView extends View {
             canvas.translate((getWidth() - emptyLayoutWidth) / 2f, (getHeight() - emptyLayout.getHeight()) / 2f);
             emptyLayout.draw(canvas);
             canvas.restore();
+            if (nightTint > 0f && !snapshotMode) canvas.drawPaint(nightPaint);
             return;
         }
         float S = screenS();
@@ -468,6 +470,7 @@ public class DiagonalView extends View {
             if (favEnd < n) drawEdge(canvas, favEnd * spacing - scroll, labelAlpha);
         }
         canvas.restore();
+        if (nightTint > 0f && !snapshotMode) canvas.drawPaint(nightPaint);   // calmer screen at night
     }
 
     private int colorOf(AppEntry a) { return a.info ? infoColor : stripeColor(a); }
@@ -538,6 +541,45 @@ public class DiagonalView extends View {
     private int alert, battery = -1;
     private boolean charging;
     private final Paint statusPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+    // ---- tablet background scene (non-music pages) ----
+    private TabletBg tabletBg;
+    private final RectF bgArea = new RectF();
+    private final RectF bgClip = new RectF();
+
+    /** Background of the tablet's non-music pages: TabletBg.NONE / IMAGE / SKY / TECH / AURORA / WAVES / STARS. */
+    public void setTabletBackground(int mode, android.graphics.Bitmap image) {
+        tabletBg.setMode(mode);
+        tabletBg.setImage(mode == TabletBg.IMAGE ? image : null);
+        invalidate();
+    }
+
+    /** Live sky inputs: weather TabletBg.CLEAR…STORM, sunPos 0..1 through the day (or the night when !day). */
+    public void setTabletSky(int weather, float sunPos, boolean day) {
+        tabletBg.setSky(weather, sunPos, day);
+        if (tabletBg.getMode() == TabletBg.SKY) invalidate();
+    }
+
+    // ---- night tint ----
+    private float nightTint;
+    private final Paint nightPaint = new Paint();
+
+    /** 0..1: a warm dim over the whole screen (at most ~35 % darker). */
+    public void setNightTint(float amount) {
+        amount = Math.max(0f, Math.min(1f, amount));
+        if (amount == nightTint) return;
+        nightTint = amount;
+        nightPaint.setColor((Math.round(amount * 0x5A) << 24) | 0x1E1000);
+        invalidate();
+    }
+
+    // ---- folder stripes: a few member icons after the label ----
+    private java.util.Map<String, List<AppEntry>> folderIcons = java.util.Collections.emptyMap();
+
+    public void setFolderIcons(java.util.Map<String, List<AppEntry>> byFolderId) {
+        folderIcons = byFolderId == null ? java.util.Collections.<String, List<AppEntry>>emptyMap() : byFolderId;
+        invalidate();
+    }
 
     public void setStatus(int alertLevel, int batteryPct, boolean isCharging) {
         if (alertLevel == alert && batteryPct == battery && isCharging == charging) return;
@@ -642,6 +684,7 @@ public class DiagonalView extends View {
         bandPaint.setColor(infoColor);
         canvas.drawRect(tmpRect, bandPaint);
         if (snapshotMode) return;
+        float sceneA = drawTabletScene(canvas, s);
 
         visibleT(s);
         float tMin = tRange[0] + capMargin, tMax = tRange[1] - capMargin;
@@ -665,6 +708,53 @@ public class DiagonalView extends View {
         drawPager(canvas, s, tMin, tMax);
         canvas.restore();
         if (infoNow.music) scheduleTick(infoNow.playing ? 1000 : 15000);   // progress bar + clock
+        if (sceneA > 0f && tabletBg.isAnimated()) scheduleTick(33);   // ~30 fps, only while drawn and visible
+    }
+
+    /**
+     * Picture / live scene behind a non-music page of the tablet, drawn in the reading frame
+     * (upright to the text) and anchored to the screen, so it doesn't stretch while scrolling.
+     * Returns how much of it is showing (0 = nothing).
+     */
+    private float drawTabletScene(Canvas canvas, float s) {
+        if (tabletBg.getMode() == TabletBg.NONE) return 0f;
+        boolean nowBg = !infoNow.music;
+        boolean prevBg = infoPrev != null && !infoPrev.music;
+        float a;
+        if (infoFade >= 1f || infoPrev == null) a = nowBg ? 1f : 0f;
+        else if (nowBg) a = prevBg ? 1f : infoFade;
+        else a = prevBg ? 1f - infoFade : 0f;
+        if (a <= 0.004f) return 0f;
+
+        float half = band / 2f;
+        // visible part of the band at its current place (both long edges)
+        visibleT(s - half);
+        float cMin = tRange[0], cMax = tRange[1];
+        visibleT(s + half);
+        cMin = Math.min(cMin, tRange[0]);
+        cMax = Math.max(cMax, tRange[1]);
+        if (cMax - cMin < 1f) return 0f;
+        // stable scene rect: the band's visible stretch when it sits in the middle of the screen
+        float mid = screenS() / 2f;
+        visibleT(mid - half);
+        float rMin = tRange[0], rMax = tRange[1];
+        visibleT(mid + half);
+        rMin = Math.min(Math.min(rMin, tRange[0]), cMin);
+        rMax = Math.max(Math.max(rMax, tRange[1]), cMax);
+
+        canvas.save();
+        bgClip.set(s - half, cMin, s + half, cMax);
+        canvas.clipRect(bgClip);
+        // reading frame anchored to the screen: x = −t, y across the band
+        canvas.rotate(-90f, s, 0f);
+        canvas.translate(s, 0f);
+        bgArea.set(-rMax, -half, -rMin, half);
+        boolean layer = a < 0.996f;
+        if (layer) canvas.saveLayerAlpha(bgArea, Math.round(255 * a));
+        tabletBg.draw(canvas, bgArea, android.os.SystemClock.uptimeMillis());
+        if (layer) canvas.restore();
+        canvas.restore();
+        return a;
     }
 
     /** Draws one look of the centre stripe in the rotated (reading) frame, centred on x = s. */
@@ -1107,6 +1197,18 @@ public class DiagonalView extends View {
             textW = app.ellWidth;
         }
         float groupW = iconSize + (textW > 0 ? iconGap + textW : 0f);
+        // folder: up to 4 small member icons + "›" after the label, only as many as fit
+        List<AppEntry> members = app.folderId != null ? folderIcons.get(app.folderId) : null;
+        int memberN = 0;
+        float mSize = iconSize * 0.55f, mGap = iconSize * 0.18f, chevW = 0f;
+        if (members != null && !members.isEmpty()) {
+            chevW = textPaint.measureText("›");
+            float room = avail - textW - iconGap;
+            int max = Math.min(4, members.size());
+            while (max > 0 && iconGap + max * mSize + (max - 1) * mGap + mGap + chevW > room) max--;
+            memberN = max;
+            if (memberN > 0) groupW += iconGap + memberN * mSize + (memberN - 1) * mGap + mGap + chevW;
+        }
         app.hitT0 = mid - groupW / 2f;
         app.hitT1 = mid + groupW / 2f;
         if (app.installing()) {
@@ -1137,6 +1239,22 @@ public class DiagonalView extends View {
         }
         if (textW > 0) {
             canvas.drawText(label, 0, label.length(), x0 + iconSize + iconGap, mid + baselineOffset, textPaint);
+        }
+        if (memberN > 0) {
+            float mx = x0 + iconSize + (textW > 0 ? iconGap + textW : 0f) + iconGap;
+            int drawn = 0;
+            for (int k = 0; k < members.size() && drawn < memberN; k++) {
+                AppEntry mem = members.get(k);
+                if (mem == null || mem.icon == null) continue;
+                iconRect.set(mx, mid - mSize / 2f, mx + mSize, mid + mSize / 2f);
+                iconPaint.setAlpha(255);
+                iconPaint.setColorFilter(ovF > 0.5f ? (mem.glyph ? ovGlyph : ovDuo) : mem.iconFilter());
+                canvas.drawBitmap(mem.icon, null, iconRect, iconPaint);
+                mx += mSize + mGap;
+                drawn++;
+            }
+            iconPaint.setColorFilter(null);
+            if (drawn > 0) canvas.drawText("›", mx, mid + baselineOffset, textPaint);
         }
         String pkg = app.component.getPackageName();
         float rightEnd = s + mid - tMin;

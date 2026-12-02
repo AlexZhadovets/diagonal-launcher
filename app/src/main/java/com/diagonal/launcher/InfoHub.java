@@ -584,7 +584,8 @@ final class InfoHub {
             try {
                 URL url = new URL(String.format(Locale.US,
                         "https://api.open-meteo.com/v1/forecast?latitude=%.3f&longitude=%.3f"
-                                + "&current=temperature_2m,weather_code&timezone=auto", ll[0], ll[1]));
+                                + "&current=temperature_2m,weather_code,is_day&hourly=temperature_2m,weather_code"
+                                + "&daily=sunrise,sunset&forecast_days=2&timezone=auto", ll[0], ll[1]));
                 con = (HttpURLConnection) url.openConnection();
                 con.setConnectTimeout(8000);
                 con.setReadTimeout(8000);
@@ -593,10 +594,39 @@ final class InfoHub {
                     String line;
                     while ((line = r.readLine()) != null) sb.append(line);
                 }
-                JSONObject cur = new JSONObject(sb.toString()).getJSONObject("current");
+                JSONObject root = new JSONObject(sb.toString());
+                JSONObject cur = root.getJSONObject("current");
                 long t = Math.round(cur.getDouble("temperature_2m"));
                 int code = cur.getInt("weather_code");
                 result = t + "° · " + describe(code);
+                weatherCode = code;
+                weatherIsDay = cur.optInt("is_day", 1) == 1;
+                // sunrise / sunset today (local "yyyy-MM-ddTHH:mm" strings) → minutes of the day
+                try {
+                    JSONObject daily = root.getJSONObject("daily");
+                    sunriseMin = minutesOf(daily.getJSONArray("sunrise").getString(0));
+                    sunsetMin = minutesOf(daily.getJSONArray("sunset").getString(0));
+                } catch (Exception ignored) { }
+                // the next hours, every 3 h: "15:00 4° ☁"
+                try {
+                    JSONObject h = root.getJSONObject("hourly");
+                    org.json.JSONArray times = h.getJSONArray("time"), temps = h.getJSONArray("temperature_2m"),
+                            codes = h.getJSONArray("weather_code");
+                    String nowIso = cur.optString("time", "");
+                    StringBuilder hs = new StringBuilder();
+                    int shown = 0;
+                    for (int i = 0; i < times.length() && shown < 5; i++) {
+                        String ti = times.getString(i);
+                        if (ti.compareTo(nowIso) <= 0) continue;
+                        int hour = Integer.parseInt(ti.substring(11, 13));
+                        if (hour % 3 != 0) continue;
+                        if (hs.length() > 0) hs.append("   ");
+                        hs.append(ti.substring(11, 16)).append(' ').append(Math.round(temps.getDouble(i))).append("° ")
+                                .append(symbol(codes.getInt(i)));
+                        shown++;
+                    }
+                    hourly = hs.toString();
+                } catch (Exception ignored) { }
                 weatherRetry = 60_000L;
             } catch (Exception e) {
                 // back off while offline: retry after 1, 2, 4 … 30 min
@@ -614,6 +644,38 @@ final class InfoHub {
                 });
             }
         });
+    }
+
+    /** Latest weather details for the tablet's sky and its forecast page. */
+    volatile int weatherCode = -1;
+    volatile boolean weatherIsDay = true;
+    volatile int sunriseMin = 6 * 60, sunsetMin = 18 * 60;
+    volatile String hourly = "";
+
+    private static int minutesOf(String iso) {
+        int i = iso.indexOf('T');
+        return Integer.parseInt(iso.substring(i + 1, i + 3)) * 60 + Integer.parseInt(iso.substring(i + 4, i + 6));
+    }
+
+    static String symbol(int code) {
+        if (code == 0) return "☀";
+        if (code <= 2) return "⛅";
+        if (code == 3) return "☁";
+        if (code == 45 || code == 48) return "🌫";
+        if (code >= 95) return "⛈";
+        if ((code >= 71 && code <= 77) || code == 85 || code == 86) return "❄";
+        return "🌧";
+    }
+
+    /** Sky kind for the animated tablet background (TabletBg constants: 0 clear … 5 storm). */
+    int skyKind() {
+        int c = weatherCode;
+        if (c < 0 || c <= 1) return 0;
+        if (c <= 3) return 1;
+        if (c == 45 || c == 48) return 4;
+        if (c >= 95) return 5;
+        if ((c >= 71 && c <= 77) || c == 85 || c == 86) return 3;
+        return 2;
     }
 
     private double[] location() {
