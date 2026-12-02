@@ -32,6 +32,7 @@ import android.view.KeyEvent;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
+import android.view.ViewGroup;
 import android.widget.ScrollView;
 import android.view.View;
 import android.view.Window;
@@ -153,6 +154,7 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
         homeButton.setOnClickListener(v -> diagonal.animateToCenter());
         homeButton.setOnLongClickListener(v -> { toggleFocus(); return true; });
         focusMode = prefs.getBoolean("focus", false);
+        diagonal.setHapticScroll(prefs.getBoolean(KEY_HAPTIC_SCROLL, true));
         if (focusMode) homeButton.setText("◎");
         FrameLayout.LayoutParams hp = new FrameLayout.LayoutParams(size, size, Gravity.BOTTOM | Gravity.START);
         hp.setMargins(margin, margin, margin, margin);
@@ -883,12 +885,254 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
         } else {
             String sub = info.date();
             if (!info.weather.isEmpty()) sub += "  ·  " + info.weather;
+            if (panels.nextEvent != null && panels.nextEventAt > System.currentTimeMillis())
+                sub += "  ·  " + panels.nextEvent;   // the next meeting today
             diagonal.setInfo(info.time(), sub, null, 0xFF16161C, 0xFFFFFFFF);
         }
         updateStatus();
         panels.updateCards();
         if (panels.quick.level() == 2) panels.refreshNotifications();
         maybeShowBanner();
+    }
+
+    // ---- folders: one stripe that opens a small list of apps ----
+
+    static final String KEY_FOLDERS = "folders";
+    private final Map<String, AppEntry> folderEntries = new HashMap<>();
+
+    private org.json.JSONObject folders() {
+        try { return new org.json.JSONObject(prefs.getString(KEY_FOLDERS, "{}")); }
+        catch (Exception e) { return new org.json.JSONObject(); }
+    }
+
+    private void saveFolders(org.json.JSONObject o) { prefs.edit().putString(KEY_FOLDERS, o.toString()).apply(); }
+
+    private List<String> folderKeys(org.json.JSONObject f, String id) {
+        List<String> out = new ArrayList<>();
+        org.json.JSONObject one = f.optJSONObject(id);
+        org.json.JSONArray a = one == null ? null : one.optJSONArray("apps");
+        if (a != null) for (int i = 0; i < a.length(); i++) out.add(a.optString(i));
+        return out;
+    }
+
+    private String folderOf(String key) {
+        org.json.JSONObject f = folders();
+        java.util.Iterator<String> it = f.keys();
+        while (it.hasNext()) { String id = it.next(); if (folderKeys(f, id).contains(key)) return id; }
+        return null;
+    }
+
+    /** Folder stripes for the current apps; returns member key → its folder's stripe. */
+    private Map<String, AppEntry> buildFolders(Map<String, AppEntry> byKey) {
+        Map<String, AppEntry> out = new HashMap<>();
+        org.json.JSONObject f = folders();
+        java.util.Iterator<String> it = f.keys();
+        Map<String, AppEntry> keep = new HashMap<>();
+        while (it.hasNext()) {
+            String id = it.next();
+            List<AppEntry> members = new ArrayList<>();
+            for (String k : folderKeys(f, id)) { AppEntry a = byKey.get(k); if (a != null) members.add(a); }
+            if (members.isEmpty()) continue;
+            String name = f.optJSONObject(id).optString("name", "…");
+            StringBuilder sig = new StringBuilder(name);
+            for (AppEntry a : members) sig.append('|').append(a.key).append(a.color);
+            AppEntry e = folderEntries.get(id);
+            if (e == null || !sig.toString().equals(e.folderSig)) {
+                int c = 0xFF2A2D36;
+                e = new AppEntry(new ComponentName(getPackageName(), "#folder:" + id), name, mosaic(members), c, 0xFFFFFFFF);
+                e.folderId = id;
+                e.folderSig = sig.toString();
+            }
+            int th = themeIndex();
+            e.color = th != 0 ? THEMES[th][0] : 0xFF2A2D36;
+            e.textColor = th != 0 ? THEMES[th][1] : 0xFFFFFFFF;
+            keep.put(id, e);
+            for (AppEntry a : members) out.put(a.key, e);
+        }
+        folderEntries.clear();
+        folderEntries.putAll(keep);
+        return out;
+    }
+
+    /** 2×2 mini tiles of the first four apps, each on its own colour. */
+    private Bitmap mosaic(List<AppEntry> members) {
+        int size = 192, gap = 10, cell = (size - gap) / 2;
+        Bitmap b = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+        android.graphics.Canvas c = new android.graphics.Canvas(b);
+        android.graphics.Paint p = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG | android.graphics.Paint.FILTER_BITMAP_FLAG);
+        android.graphics.RectF r = new android.graphics.RectF();
+        Rect dst = new Rect();
+        for (int i = 0; i < Math.min(4, members.size()); i++) {
+            AppEntry a = members.get(i);
+            int x = (i % 2) * (cell + gap), y = (i / 2) * (cell + gap);
+            r.set(x, y, x + cell, y + cell);
+            p.setColorFilter(null);
+            p.setColor(a.color);
+            c.drawRoundRect(r, cell * 0.28f, cell * 0.28f, p);
+            if (a.icon != null) {
+                int in = Math.round(cell * 0.16f);
+                dst.set(x + in, y + in, x + cell - in, y + cell - in);
+                p.setColorFilter(a.iconFilter());
+                c.drawBitmap(a.icon, null, dst, p);
+            }
+        }
+        return b;
+    }
+
+    private void chooseFolderFor(AppEntry app) {
+        org.json.JSONObject f = folders();
+        List<String> ids = new ArrayList<>();
+        List<String> names = new ArrayList<>();
+        java.util.Iterator<String> it = f.keys();
+        while (it.hasNext()) { String id = it.next(); ids.add(id); names.add(f.optJSONObject(id).optString("name", "…")); }
+        names.add("＋ " + getString(R.string.folder_new));
+        shownDialog = dialog().setTitle(R.string.folder_add)
+                .setItems(names.toArray(new String[0]), (d, w) -> {
+                    if (w < ids.size()) addToFolder(ids.get(w), app.key);
+                    else askFolderName(null, name -> {
+                        String id = "f" + System.currentTimeMillis();
+                        try {
+                            org.json.JSONObject all = folders();
+                            all.put(id, new org.json.JSONObject().put("name", name).put("apps", new org.json.JSONArray()));
+                            saveFolders(all);
+                        } catch (org.json.JSONException ignored) { }
+                        addToFolder(id, app.key);
+                    });
+                }).show();
+    }
+
+    private void askFolderName(String current, java.util.function.Consumer<String> done) {
+        EditText field = new EditText(this);
+        field.setSingleLine(true);
+        field.setText(current == null ? getString(R.string.folder_default) : current);
+        field.selectAll();
+        FrameLayout wrap = new FrameLayout(this);
+        int p = Math.round(20 * getResources().getDisplayMetrics().density);
+        wrap.setPadding(p, p / 2, p, 0);
+        wrap.addView(field);
+        shownDialog = dialog().setTitle(R.string.folder_name).setView(wrap)
+                .setPositiveButton(android.R.string.ok, (d, w) -> {
+                    String n = field.getText().toString().trim();
+                    done.accept(n.isEmpty() ? getString(R.string.folder_default) : n);
+                })
+                .setNegativeButton(android.R.string.cancel, null).show();
+    }
+
+    private void addToFolder(String id, String key) {
+        try {
+            org.json.JSONObject all = folders();
+            java.util.Iterator<String> it = all.keys();
+            while (it.hasNext()) {   // an app lives in one folder only
+                org.json.JSONObject one = all.optJSONObject(it.next());
+                org.json.JSONArray a = one == null ? null : one.optJSONArray("apps");
+                if (a != null) for (int i = a.length() - 1; i >= 0; i--) if (key.equals(a.optString(i))) a.remove(i);
+            }
+            all.getJSONObject(id).getJSONArray("apps").put(key);
+            saveFolders(all);
+        } catch (org.json.JSONException ignored) { }
+        crossFadeDesktop();
+        rearrange(false);
+    }
+
+    private void removeFromFolder(String id, String key) {
+        try {
+            org.json.JSONObject all = folders();
+            org.json.JSONArray a = all.getJSONObject(id).getJSONArray("apps");
+            for (int i = a.length() - 1; i >= 0; i--) if (key.equals(a.optString(i))) a.remove(i);
+            if (a.length() == 0) all.remove(id);
+            saveFolders(all);
+        } catch (org.json.JSONException ignored) { }
+        crossFadeDesktop();
+        rearrange(false);
+    }
+
+    private FrameLayout folderLayer;
+
+    /** The folder's apps as big bars over the dimmed desktop; tap one to open it. */
+    void openFolder(String id) {
+        org.json.JSONObject f = folders();
+        if (f.optJSONObject(id) == null) return;
+        Map<String, AppEntry> byKey = new HashMap<>();
+        for (AppEntry a : allApps) byKey.put(a.key, a);
+        List<AppEntry> members = new ArrayList<>();
+        for (String k : folderKeys(f, id)) { AppEntry a = byKey.get(k); if (a != null) members.add(a); }
+        if (members.isEmpty()) return;
+        closeFolder();
+        float dp = getResources().getDisplayMetrics().density;
+        FrameLayout root = (FrameLayout) diagonal.getParent();
+        folderLayer = new FrameLayout(this);
+        folderLayer.setBackgroundColor(0xE6101014);
+        folderLayer.setClickable(true);
+        folderLayer.setOnClickListener(v -> closeFolder());
+        TextView title = new TextView(this);
+        title.setText(f.optJSONObject(id).optString("name", ""));
+        title.setTextColor(0xFFFFFFFF);
+        title.setTextSize(26);
+        title.setTypeface(android.graphics.Typeface.create("sans-serif-black", android.graphics.Typeface.BOLD));
+        title.setOnClickListener(v -> { closeFolder(); editFolder(id); });
+        FrameLayout.LayoutParams tp = new FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.START);
+        tp.setMargins(Math.round(24 * dp), topInset + Math.round(28 * dp), 0, 0);
+        folderLayer.addView(title, tp);
+        ResultsView list = new ResultsView(this);
+        list.setListener((app, v, b) -> {
+            closeFolder();
+            if (app != null) onLaunch(app, v, b);
+        });
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT);
+        lp.topMargin = topInset + Math.round(84 * dp);
+        lp.bottomMargin = Math.round(40 * dp);
+        folderLayer.addView(list, lp);
+        root.addView(folderLayer, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT));
+        list.setApps(members);
+        folderLayer.setAlpha(0f);
+        folderLayer.animate().alpha(1f).setDuration(180).start();
+    }
+
+    boolean closeFolder() {
+        if (folderLayer == null) return false;
+        FrameLayout l = folderLayer;
+        folderLayer = null;
+        l.animate().alpha(0f).setDuration(150).withEndAction(() -> {
+            if (l.getParent() instanceof ViewGroup) ((ViewGroup) l.getParent()).removeView(l);
+        }).start();
+        return true;
+    }
+
+    /** Hold a folder: rename, take apps out, or ungroup it. */
+    private void editFolder(String id) {
+        org.json.JSONObject f = folders();
+        org.json.JSONObject one = f.optJSONObject(id);
+        if (one == null) return;
+        Map<String, AppEntry> byKey = new HashMap<>();
+        for (AppEntry a : allApps) byKey.put(a.key, a);
+        List<String> keys = new ArrayList<>();
+        List<String> rows = new ArrayList<>();
+        rows.add(getString(R.string.folder_rename));
+        rows.add(getString(R.string.folder_ungroup));
+        for (String k : folderKeys(f, id)) {
+            AppEntry a = byKey.get(k);
+            if (a == null) continue;
+            keys.add(k);
+            rows.add("−  " + a.label);
+        }
+        shownDialog = dialog().setTitle(one.optString("name", ""))
+                .setItems(rows.toArray(new String[0]), (d, w) -> {
+                    if (w == 0) askFolderName(one.optString("name", ""), name -> {
+                        try { org.json.JSONObject all = folders(); all.getJSONObject(id).put("name", name); saveFolders(all); }
+                        catch (org.json.JSONException ignored) { }
+                        rearrange(false);
+                    });
+                    else if (w == 1) {
+                        org.json.JSONObject all = folders();
+                        all.remove(id);
+                        saveFolders(all);
+                        crossFadeDesktop();
+                        rearrange(false);
+                    } else removeFromFolder(id, keys.get(w - 2));
+                }).show();
     }
 
     private boolean focusMode;
@@ -1014,10 +1258,12 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
     private void showLauncherToggles() {
         String[] items = {getString(R.string.set_hide_status), getString(R.string.set_lock_snapshot),
                 getString(R.string.set_quick_one), getString(R.string.set_widgets_one), getString(R.string.set_swap_swipes),
-                getString(R.string.set_album_theme)};
+                getString(R.string.set_album_theme), getString(R.string.set_smart_order),
+                getString(R.string.set_haptic_scroll)};
         boolean[] checked = {prefs.getBoolean(KEY_HIDE_STATUS, true), prefs.getBoolean(KEY_LOCK_SNAPSHOT, false),
                 prefs.getBoolean(Panels.KEY_QUICK_ONE, false), prefs.getBoolean(Panels.KEY_WIDGETS_ONE, false),
-                prefs.getBoolean(Panels.KEY_SWAP_SWIPES, false), prefs.getBoolean(KEY_ALBUM_THEME, false)};
+                prefs.getBoolean(Panels.KEY_SWAP_SWIPES, false), prefs.getBoolean(KEY_ALBUM_THEME, false),
+                prefs.getBoolean(KEY_SMART_ORDER, true), prefs.getBoolean(KEY_HAPTIC_SCROLL, true)};
         shownDialog = dialog().setTitle(R.string.set_toggles)
                 .setMultiChoiceItems(items, checked, (d, which, on) -> {
                     if (which == 0) { prefs.edit().putBoolean(KEY_HIDE_STATUS, on).apply(); applySystemBars(); }
@@ -1028,6 +1274,8 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
                     else if (which == 3) prefs.edit().putBoolean(Panels.KEY_WIDGETS_ONE, on).apply();
                     else if (which == 4) prefs.edit().putBoolean(Panels.KEY_SWAP_SWIPES, on).apply();
                     else if (which == 5) { prefs.edit().putBoolean(KEY_ALBUM_THEME, on).apply(); updateInfoStripe(); }
+                    else if (which == 6) { prefs.edit().putBoolean(KEY_SMART_ORDER, on).apply(); rearrange(false); }
+                    else if (which == 7) { prefs.edit().putBoolean(KEY_HAPTIC_SCROLL, on).apply(); diagonal.setHapticScroll(on); }
                 })
                 .setPositiveButton(android.R.string.ok, null)
                 .show();
@@ -1145,6 +1393,7 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
         // Every Home press brings back the 5 home apps in the middle.
         if (Intent.ACTION_MAIN.equals(intent.getAction()) && diagonal != null) {
             if (shownDialog != null && shownDialog.isShowing()) shownDialog.dismiss();
+            closeFolder();
             closeSearch();
             panels.closeAll();
             if (hasWindowFocus()) {
@@ -1159,6 +1408,7 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
     @SuppressWarnings("deprecation")
     @Override
     public void onBackPressed() {
+        if (closeFolder()) return;
         if (isSearchOpen()) closeSearch();
         else if (panels.isOpen()) panels.closeAll();
         else if (diagonal != null) diagonal.animateToCenter(); // Back = return to the middle
@@ -1194,7 +1444,9 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
         searchResults = new ResultsView(this);
         searchResults.setListener((app, v, b) -> {
             closeSearch();
-            if (app != null) diagonal.showApp(app.key);   // go to its place and blink it
+            String fid = app == null ? null : folderOf(app.key);
+            if (fid != null) openFolder(fid);              // it lives in a folder: open that
+            else if (app != null) diagonal.showApp(app.key);   // go to its place and blink it
         });
         FrameLayout.LayoutParams rp = new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT);
@@ -1372,9 +1624,11 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
     @Override
     public void onLaunch(AppEntry app, View source, Rect bounds) {
         if (app.installing()) return;   // still being installed
+        if (app.folderId != null) { openFolder(app.folderId); return; }
         String pkg = app.component.getPackageName();
         if (app.fresh) { app.fresh = false; diagonal.invalidate(); }
-        prefs.edit().putInt(KEY_LAUNCH_PREFIX + pkg, prefs.getInt(KEY_LAUNCH_PREFIX + pkg, 0) + 1).apply();
+        prefs.edit().putInt(KEY_LAUNCH_PREFIX + pkg, prefs.getInt(KEY_LAUNCH_PREFIX + pkg, 0) + 1)
+                .putInt(slotKey(pkg), prefs.getInt(slotKey(pkg), 0) + 1).apply();
         try {
             Bundle opts = ActivityOptions.makeScaleUpAnimation(source,
                     bounds.left, bounds.top, bounds.width(), bounds.height()).toBundle();
@@ -1388,6 +1642,7 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
     @Override
     public void onLongPress(AppEntry app) {
         if (app.installing()) return;
+        if (app.folderId != null) { editFolder(app.folderId); return; }
         float dp = getResources().getDisplayMetrics().density;
         int pad = Math.round(18 * dp);
         String[] fav = readFavorites();
@@ -1448,6 +1703,15 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
             box.addView(grid);
         }
 
+        String inFolder = folderOf(app.key);
+        if (inFolder == null) {
+            box.addView(menuRow(getString(R.string.folder_add), () -> { dlg.dismiss(); chooseFolderFor(app); }));
+        } else {
+            box.addView(menuRow(getString(R.string.folder_remove), () -> {
+                dlg.dismiss();
+                removeFromFolder(inFolder, app.key);
+            }));
+        }
         box.addView(menuRow(getString(R.string.app_info), () -> {
             dlg.dismiss();
             startFirst(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
@@ -1503,6 +1767,15 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
     static final String KEY_QUIET = "quiet_popups";
     static final String KEY_THEME = "theme";
     static final String KEY_ALBUM_THEME = "album_theme";
+    static final String KEY_SMART_ORDER = "smart_order";
+    static final String KEY_HAPTIC_SCROLL = "haptic_scroll";
+
+    /** Launch counter for the current part of the day: 0 night, 1 morning, 2 day, 3 evening. */
+    private static String slotKey(String pkg) {
+        int h = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY);
+        int slot = h < 5 ? 0 : h < 11 ? 1 : h < 17 ? 2 : h < 23 ? 3 : 0;
+        return "slot" + slot + "_" + pkg;
+    }
     /** {stripe colour, ink colour}; index 0 = the apps' own colours. */
     static final int[][] THEMES = {
             {0, 0},
@@ -1985,11 +2258,41 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
         favs.add(Math.min(2, favs.size()), infoEntry);   // smart stripe in the very middle
 
         List<AppEntry> usageSide = new ArrayList<>();
-        for (AppEntry a : byUsage) if (!taken.contains(a.key)) usageSide.add(a);
+        List<AppEntry> order = byUsage;
+        if (prefs.getBoolean(KEY_SMART_ORDER, true)) {
+            // smart order: what you open at this time of day comes first (morning, day, evening, night)
+            long maxUse = 1; int maxSlot = 1;
+            for (AppEntry a : apps) {
+                maxUse = Math.max(maxUse, use.getOrDefault(a.component.getPackageName(), 0L));
+                maxSlot = Math.max(maxSlot, prefs.getInt(slotKey(a.component.getPackageName()), 0));
+            }
+            final long mu = maxUse; final int ms = maxSlot;
+            Map<String, Double> score = new HashMap<>();
+            for (AppEntry a : apps) {
+                String p = a.component.getPackageName();
+                score.put(a.key, 0.5 * use.getOrDefault(p, 0L) / mu + 0.5 * prefs.getInt(slotKey(p), 0) / (double) ms);
+            }
+            order = new ArrayList<>(byUsage);
+            order.sort((a, b) -> Double.compare(score.get(b.key), score.get(a.key)));
+        }
+        // folders: their apps leave both sides; the folder stands where its most used app would be
+        Map<String, AppEntry> folderOfKey = buildFolders(byKey);
+        Set<String> placed = new HashSet<>();
+        for (AppEntry a : order) {
+            if (taken.contains(a.key)) continue;
+            AppEntry f = folderOfKey.get(a.key);
+            if (f == null) usageSide.add(a);
+            else if (placed.add(f.folderId)) usageSide.add(f);
+        }
         Collections.reverse(usageSide);              // most used ends up next to the home apps
 
         List<AppEntry> alphaSide = new ArrayList<>();
-        for (AppEntry a : apps) alphaSide.add(a);   // home apps stay findable in A–Z (not in "by usage")
+        Set<String> placedA = new HashSet<>();
+        for (AppEntry a : apps) {                    // home apps stay findable in A–Z (not in "by usage")
+            AppEntry f = folderOfKey.get(a.key);
+            if (f == null) alphaSide.add(a);
+            else if (placedA.add(f.folderId)) alphaSide.add(f);
+        }
         alphaSide.sort((a, b) -> collator.compare(a.label, b.label));
         alphaSide.addAll(0, installingApps);         // apps being installed: right next to home
         long nowMs = System.currentTimeMillis();

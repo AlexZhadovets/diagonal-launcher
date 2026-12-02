@@ -147,4 +147,13 @@
     <string name="tour_down_t">Свайп униз</string>
     <string name="tour_up_t">Свайп угору</string>
     <string name="tour_scroll_land">Свайп уліво й управо (або поперек смуг). З одного боку — застосунки від А до Я, з іншого — найчастіші.</string>
+    <string name="set_smart_order">Розумний порядок: спершу те, що ви відкриваєте в цей час доби</string>
+    <string name="set_haptic_scroll">Легкий клік вібрацією під час гортання смуг</string>
+    <string name="folder_add">Додати до папки</string>
+    <string name="folder_remove">Прибрати з папки</string>
+    <string name="folder_new">Нова папка</string>
+    <string name="folder_default">Папка</string>
+    <string name="folder_name">Назва папки</string>
+    <string name="folder_rename">Перейменувати</string>
+    <string name="folder_ungroup">Розгрупувати (застосунки повернуться на смуги)</string>
 </resources>

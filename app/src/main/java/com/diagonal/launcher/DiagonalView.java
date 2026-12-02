@@ -95,6 +95,10 @@ public class DiagonalView extends View {
     private String emptyText = "";
     private String labelUsage = "", labelAlpha = "";
     private float scroll;
+    private boolean hapticScroll = true;
+    private int lastTickIdx = Integer.MIN_VALUE;
+
+    public void setHapticScroll(boolean on) { hapticScroll = on; }
     private boolean pendingCenter = true;
     private boolean wasFlinging;
     private boolean flinging;        // a real user fling is running (not a programmatic jump)
@@ -413,6 +417,13 @@ public class DiagonalView extends View {
     protected void onDraw(Canvas canvas) {
         tickAt = Long.MAX_VALUE;   // this draw consumed any pending tick
         removeCallbacks(tick);
+        if (hapticScroll && spacing > 0 && (touchMode == 1 || flinging)) {
+            int idx = (int) Math.floor(scroll / spacing);
+            if (idx != lastTickIdx) {   // a light click each time a stripe passes, like a dial
+                if (lastTickIdx != Integer.MIN_VALUE) performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+                lastTickIdx = idx;
+            }
+        } else lastTickIdx = Integer.MIN_VALUE;
         canvas.drawColor(BG);   // the only full fill: the window background is off
         int n = items.size();
         if (n == 0) {

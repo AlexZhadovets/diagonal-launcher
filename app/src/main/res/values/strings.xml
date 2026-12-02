@@ -147,4 +147,13 @@
     <string name="tour_down_t">Swipe down</string>
     <string name="tour_up_t">Swipe up</string>
     <string name="tour_scroll_land">Swipe left and right (or across the stripes). One side is A–Z, the other your most used apps.</string>
+    <string name="set_smart_order">Smart order: apps you open at this time of day come first</string>
+    <string name="set_haptic_scroll">Light click while scrolling the stripes</string>
+    <string name="folder_add">Add to a folder</string>
+    <string name="folder_remove">Take out of the folder</string>
+    <string name="folder_new">New folder</string>
+    <string name="folder_default">Folder</string>
+    <string name="folder_name">Folder name</string>
+    <string name="folder_rename">Rename</string>
+    <string name="folder_ungroup">Ungroup (apps go back to the stripes)</string>
 </resources>

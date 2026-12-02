@@ -1028,19 +1028,31 @@ final class Panels {
             try (android.database.Cursor c = act.getContentResolver().query(ub.build(), proj,
                     android.provider.CalendarContract.Instances.VISIBLE + "=1", null,
                     android.provider.CalendarContract.Instances.BEGIN + " ASC")) {
+                String soon = null;
+                long soonAt = 0;
                 while (c != null && c.moveToNext() && events.size() < 3) {
                     String title = c.getString(0);
                     long begin = c.getLong(1);
                     boolean allDay = c.getInt(2) == 1;
+                    if (soon == null && !allDay && begin > now && begin - now < 12L * 3600_000L && title != null) {
+                        soon = new SimpleDateFormat("HH:mm", Locale.getDefault()).format(new Date(begin)) + " " + title;
+                        soonAt = begin;
+                    }
                     SimpleDateFormat f = new SimpleDateFormat(allDay ? "EEE d MMM" : "EEE HH:mm", Locale.getDefault());
                     if (allDay) f.setTimeZone(java.util.TimeZone.getTimeZone("UTC"));
                     String when = f.format(new Date(begin));
                     events.add(new String[]{when, title == null ? "" : title});
                 }
+                final String s2 = soon; final long at2 = soonAt;
+                act.runOnUiThread(() -> { nextEvent = s2; nextEventAt = at2; });
             } catch (RuntimeException ignored) { }
             act.runOnUiThread(() -> { if (!destroyed) showEvents(events); });
         });
     }
+
+    /** Next event within 12 h for the tablet's clock page ("14:00 Meeting"), or null. */
+    String nextEvent;
+    long nextEventAt;
 
     private void showEvents(List<String[]> events) {
         calendarList.removeAllViews();

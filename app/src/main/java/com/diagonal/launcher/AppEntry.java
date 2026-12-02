@@ -70,6 +70,10 @@ final class AppEntry {
 
     boolean installing() { return progress >= 0f; }
 
+    /** Non-null for a folder stripe: its id in the "folders" setting. */
+    String folderId;
+    String folderSig;   // name + members: rebuild the mosaic only when it changes
+
     // Text-measurement cache used by DiagonalView (UI thread only).
     float labelWidth = -1f;
     CharSequence ellLabel;
