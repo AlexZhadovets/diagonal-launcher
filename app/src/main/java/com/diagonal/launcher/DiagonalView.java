@@ -565,6 +565,9 @@ public class DiagonalView extends View {
     private final Paint nightPaint = new Paint();
 
     /** 0..1: a warm dim over the whole screen (at most ~35 % darker). */
+    /** Asked each frame: is the desktop covered (panels open, folder shown)? Then the scene slows down. */
+    public java.util.function.BooleanSupplier sceneCovered;
+
     public void setNightTint(float amount) {
         amount = Math.max(0f, Math.min(1f, amount));
         if (amount == nightTint) return;
@@ -708,7 +711,11 @@ public class DiagonalView extends View {
         drawPager(canvas, s, tMin, tMax);
         canvas.restore();
         if (infoNow.music) scheduleTick(infoNow.playing ? 1000 : 15000);   // progress bar + clock
-        if (sceneA > 0f && tabletBg.isAnimated()) scheduleTick(33);   // ~30 fps, only while drawn and visible
+        if (sceneA > 0f && tabletBg.isAnimated()) {
+            // ~30 fps only while really seen; under a panel / dialog just a slow 2 fps
+            boolean covered = !hasWindowFocus() || (sceneCovered != null && sceneCovered.getAsBoolean());
+            scheduleTick(covered ? 500 : 33);
+        }
     }
 
     /**

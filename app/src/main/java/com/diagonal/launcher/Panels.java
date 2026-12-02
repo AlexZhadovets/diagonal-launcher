@@ -1038,6 +1038,19 @@ final class Panels {
     }
 
     /** Next events for the calendar card (read on a worker thread). */
+    /** Previews can be several MB each: keep a small copy only (about 240 px) so 100+ widgets fit in memory. */
+    private android.graphics.drawable.Drawable shrinkPreview(android.graphics.drawable.Drawable d) {
+        if (d == null) return null;
+        int w = Math.max(1, d.getIntrinsicWidth()), h = Math.max(1, d.getIntrinsicHeight());
+        float k = Math.min(1f, 240f / Math.max(w, h));
+        int bw = Math.max(1, Math.round(w * k)), bh = Math.max(1, Math.round(h * k));
+        android.graphics.Bitmap b = android.graphics.Bitmap.createBitmap(bw, bh, android.graphics.Bitmap.Config.ARGB_8888);
+        android.graphics.Canvas cv = new android.graphics.Canvas(b);
+        d.setBounds(0, 0, bw, bh);
+        d.draw(cv);
+        return new android.graphics.drawable.BitmapDrawable(act.getResources(), b);
+    }
+
     void refreshCalendar() {
         if (destroyed || shortcutWorker.isShutdown()) return;   // also without the calendar card: the tablet uses it
         boolean allowed = act.checkSelfPermission(android.Manifest.permission.READ_CALENDAR)
@@ -1695,7 +1708,7 @@ final class Panels {
                         }
                         c.app = appLabels.get(pkg);
                         c.appIcon = appIcons.get(pkg);
-                        try { c.preview = info.loadPreviewImage(act, density); } catch (RuntimeException | OutOfMemoryError e) { c.preview = null; }
+                        try { c.preview = shrinkPreview(info.loadPreviewImage(act, density)); } catch (RuntimeException | OutOfMemoryError e) { c.preview = null; }
                         if (c.preview == null) {
                             try { c.preview = info.loadIcon(act, density); } catch (RuntimeException e) { c.preview = null; }
                         }

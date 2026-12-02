@@ -155,6 +155,7 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
         homeButton.setOnLongClickListener(v -> { toggleFocus(); return true; });
         focusMode = prefs.getBoolean("focus", false);
         applyTabletBackground();
+        diagonal.sceneCovered = () -> panels.isOpen() || folderLayer != null || isSearchOpen();
         try {
             getSystemService(android.hardware.camera2.CameraManager.class).registerTorchCallback(torchWatch, main);
         } catch (RuntimeException ignored) { }
@@ -1249,6 +1250,16 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
                 Bitmap b;
                 try (java.io.InputStream in = getContentResolver().openInputStream(uri)) { b = android.graphics.BitmapFactory.decodeStream(in, null, o); }
                 if (b == null) throw new java.io.IOException("decode");
+                int rot = 0;   // camera photos are stored sideways with an EXIF note: turn them upright
+                try (java.io.InputStream in = getContentResolver().openInputStream(uri)) {
+                    int or = new android.media.ExifInterface(in).getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION, 1);
+                    rot = or == 6 ? 90 : or == 3 ? 180 : or == 8 ? 270 : 0;
+                } catch (Exception ignored) { }
+                if (rot != 0) {
+                    android.graphics.Matrix mx = new android.graphics.Matrix();
+                    mx.postRotate(rot);
+                    b = Bitmap.createBitmap(b, 0, 0, b.getWidth(), b.getHeight(), mx, true);
+                }
                 try (java.io.OutputStream out = new java.io.FileOutputStream(new java.io.File(getFilesDir(), "tablet_bg.jpg"))) {
                     b.compress(Bitmap.CompressFormat.JPEG, 88, out);
                 }
@@ -1613,6 +1624,9 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
             try { launcherApps.unregisterPackageInstallerSessionCallback(installCb); } catch (RuntimeException ignored) { }
         }
         main.removeCallbacksAndMessages(null);   // nothing may run on a destroyed activity
+        try { getSystemService(android.hardware.camera2.CameraManager.class).unregisterTorchCallback(torchWatch); }
+        catch (RuntimeException ignored) { }
+        stopShake();
         info.setListener(null);
         panels.onDestroy();
         info.destroy();
