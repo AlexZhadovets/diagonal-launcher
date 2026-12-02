@@ -1012,10 +1012,10 @@ final class Panels {
 
     /** Next events for the calendar card (read on a worker thread). */
     void refreshCalendar() {
-        if (calendarList == null || destroyed || shortcutWorker.isShutdown()) return;
+        if (destroyed || shortcutWorker.isShutdown()) return;   // also without the calendar card: the tablet uses it
         boolean allowed = act.checkSelfPermission(android.Manifest.permission.READ_CALENDAR)
                 == android.content.pm.PackageManager.PERMISSION_GRANTED;
-        if (!allowed) { showEvents(null); return; }
+        if (!allowed) { if (calendarList != null) showEvents(null); return; }
         shortcutWorker.execute(() -> {
             List<String[]> events = new ArrayList<>();
             long now = System.currentTimeMillis();
@@ -1030,7 +1030,7 @@ final class Panels {
                     android.provider.CalendarContract.Instances.BEGIN + " ASC")) {
                 String soon = null;
                 long soonAt = 0;
-                while (c != null && c.moveToNext() && events.size() < 3) {
+                while (c != null && c.moveToNext() && (events.size() < 3 || soon == null)) {
                     String title = c.getString(0);
                     long begin = c.getLong(1);
                     boolean allDay = c.getInt(2) == 1;
@@ -1041,12 +1041,12 @@ final class Panels {
                     SimpleDateFormat f = new SimpleDateFormat(allDay ? "EEE d MMM" : "EEE HH:mm", Locale.getDefault());
                     if (allDay) f.setTimeZone(java.util.TimeZone.getTimeZone("UTC"));
                     String when = f.format(new Date(begin));
-                    events.add(new String[]{when, title == null ? "" : title});
+                    if (events.size() < 3) events.add(new String[]{when, title == null ? "" : title});
                 }
                 final String s2 = soon; final long at2 = soonAt;
                 act.runOnUiThread(() -> { nextEvent = s2; nextEventAt = at2; });
             } catch (RuntimeException ignored) { }
-            act.runOnUiThread(() -> { if (!destroyed) showEvents(events); });
+            act.runOnUiThread(() -> { if (!destroyed && calendarList != null) showEvents(events); });
         });
     }
 

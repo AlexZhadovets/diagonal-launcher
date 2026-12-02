@@ -527,6 +527,10 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
         // Leaving for another app: be back at the start when the user returns.
         closeSearch();
         panels.closeAll();
+        if (folderLayer != null) {   // gone at once, not animated: we are leaving
+            if (folderLayer.getParent() instanceof ViewGroup) ((ViewGroup) folderLayer.getParent()).removeView(folderLayer);
+            folderLayer = null;
+        }
         recenterOnNextLoad = true;
         tabletPage = 0;
         currentPageId = null;
@@ -559,6 +563,7 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
             main.postDelayed(this::maybeAskGestureNav, 300);
         }
         if (!onboarding) askFirstRunPermissions();
+        panels.refreshCalendar();   // the next event on the clock page stays current
     }
 
     private boolean onboardingDialogShowing() { return shownDialog != null && shownDialog.isShowing(); }
@@ -721,6 +726,7 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
 
     @Override
     public boolean onAppSwipe(AppEntry app) {
+        if (app.folderId != null) return false;   // a folder has no quick action: it just opens
         String pkg = app.component.getPackageName();
         Intent i = AppActions.resolve(getPackageManager(), pkg);
         app.fresh = false;
@@ -932,10 +938,10 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
             String id = it.next();
             List<AppEntry> members = new ArrayList<>();
             for (String k : folderKeys(f, id)) { AppEntry a = byKey.get(k); if (a != null) members.add(a); }
-            if (members.isEmpty()) continue;
+            if (members.isEmpty() || f.optJSONObject(id) == null) continue;
             String name = f.optJSONObject(id).optString("name", "…");
             StringBuilder sig = new StringBuilder(name);
-            for (AppEntry a : members) sig.append('|').append(a.key).append(a.color);
+            for (AppEntry a : members) sig.append('|').append(a.key).append(a.color).append('@').append(System.identityHashCode(a.icon));
             AppEntry e = folderEntries.get(id);
             if (e == null || !sig.toString().equals(e.folderSig)) {
                 int c = 0xFF2A2D36;
@@ -984,7 +990,12 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
         List<String> ids = new ArrayList<>();
         List<String> names = new ArrayList<>();
         java.util.Iterator<String> it = f.keys();
-        while (it.hasNext()) { String id = it.next(); ids.add(id); names.add(f.optJSONObject(id).optString("name", "…")); }
+        while (it.hasNext()) {
+            String id = it.next();
+            org.json.JSONObject o = f.optJSONObject(id);
+            if (o == null) continue;
+            ids.add(id); names.add(o.optString("name", "…"));
+        }
         names.add("＋ " + getString(R.string.folder_new));
         shownDialog = dialog().setTitle(R.string.folder_add)
                 .setItems(names.toArray(new String[0]), (d, w) -> {
@@ -1444,7 +1455,9 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
         searchResults = new ResultsView(this);
         searchResults.setListener((app, v, b) -> {
             closeSearch();
-            String fid = app == null ? null : folderOf(app.key);
+            boolean onHome = false;
+            if (app != null) for (AppEntry h : lastHome) if (h != null && h.key.equals(app.key)) onHome = true;
+            String fid = app == null || onHome ? null : folderOf(app.key);
             if (fid != null) openFolder(fid);              // it lives in a folder: open that
             else if (app != null) diagonal.showApp(app.key);   // go to its place and blink it
         });
@@ -1769,6 +1782,18 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
     static final String KEY_ALBUM_THEME = "album_theme";
     static final String KEY_SMART_ORDER = "smart_order";
     static final String KEY_HAPTIC_SCROLL = "haptic_scroll";
+
+    /** Time-of-day counts frozen with the usage stats, so stripes never reshuffle under the finger. */
+    private Map<String, Integer> slotSnap = new HashMap<>();
+
+    private void snapshotSlots() {
+        Map<String, Integer> m = new HashMap<>();
+        for (AppEntry a : allApps) {
+            String p = a.component.getPackageName();
+            m.put(p, prefs.getInt(slotKey(p), 0));
+        }
+        slotSnap = m;
+    }
 
     /** Launch counter for the current part of the day: 0 night, 1 morning, 2 day, 3 evening. */
     private static String slotKey(String pkg) {
@@ -2264,13 +2289,13 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
             long maxUse = 1; int maxSlot = 1;
             for (AppEntry a : apps) {
                 maxUse = Math.max(maxUse, use.getOrDefault(a.component.getPackageName(), 0L));
-                maxSlot = Math.max(maxSlot, prefs.getInt(slotKey(a.component.getPackageName()), 0));
+                maxSlot = Math.max(maxSlot, slotSnap.getOrDefault(a.component.getPackageName(), 0));
             }
             final long mu = maxUse; final int ms = maxSlot;
             Map<String, Double> score = new HashMap<>();
             for (AppEntry a : apps) {
                 String p = a.component.getPackageName();
-                score.put(a.key, 0.5 * use.getOrDefault(p, 0L) / mu + 0.5 * prefs.getInt(slotKey(p), 0) / (double) ms);
+                score.put(a.key, 0.5 * use.getOrDefault(p, 0L) / mu + 0.5 * slotSnap.getOrDefault(p, 0) / (double) ms);
             }
             order = new ArrayList<>(byUsage);
             order.sort((a, b) -> Double.compare(score.get(b.key), score.get(a.key)));
@@ -2355,7 +2380,7 @@ public class MainActivity extends Activity implements DiagonalView.Listener {
                 recenterOnNextLoad = false;
                 // Re-sort by usage only when the home screen is (re)opened, so stripes don't
                 // shuffle under the finger after every app launch.
-                if (recenter || usage.isEmpty()) usage = use;
+                if (recenter || usage.isEmpty()) { usage = use; snapshotSlots(); }
                 rearrange(recenter);
                 panels.onAppsLoaded();
                 if (splash != null) splash.ready();
