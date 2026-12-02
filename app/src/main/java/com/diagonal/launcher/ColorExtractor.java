@@ -221,13 +221,12 @@ final class ColorExtractor {
                 Math.round(Color.blue(c) * k + grey * (1 - k)));
     }
 
-    /** Dark (#111111) or white text, whichever has the higher WCAG contrast ratio on bg. */
+    /**
+     * White on brand colours (red, blue, purple…), dark only on really light ones (yellow, white…).
+     * The strict WCAG rule turned red/blue icons black, which looked wrong, so this is the original rule.
+     */
     static int textColorFor(int bg) {
-        double l = relLum(bg);
-        double dark = relLum(0xFF111111);
-        double vsWhite = 1.05 / (l + 0.05);
-        double vsDark = (l + 0.05) / (dark + 0.05);
-        return vsDark > vsWhite ? 0xFF111111 : 0xFFFFFFFF;
+        return lum(bg) > 0.62 ? 0xFF111111 : 0xFFFFFFFF;
     }
 
     /** WCAG 2 relative luminance (sRGB linearised). */
