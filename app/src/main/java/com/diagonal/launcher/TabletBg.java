@@ -109,6 +109,9 @@ final class TabletBg {
 
     public int getMode() { return mode; }
 
+    /** Sky scene: daytime (warm accents) or night (cool accents). */
+    public boolean isDay() { return day; }
+
     public void setImage(Bitmap b) { image = b; imgW = -1; }
 
     /** Static modes (NONE / IMAGE) need no frames. */

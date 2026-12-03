@@ -124,10 +124,21 @@ public class DiagonalView extends View {
 
     public void setTabletDismissable(boolean on) { tabletDismissable = on; }
     private int pageCount = 1, pageIndex;
+    private boolean pagerKnown;
+    private long pagerPulseAt = -1;     // a new page arrived: the dots pulse once (PAGER_PULSE_MS)
+    private int pagerPulseFrom;         // dots from this index on are the new ones
+    private static final long PAGER_PULSE_MS = 750;
 
     /** Little dots on the tablet: which page (main / players / notifications) is shown. */
     public void setPager(int count, int index) {
+        boolean known = pagerKnown;
+        pagerKnown = true;   // the very first call (start-up) is not "a new notification"
         if (count == pageCount && index == pageIndex) return;
+        if (known && count > pageCount && index == pageIndex) {
+            // a new page (notification) arrived while another page is shown: pulse the dots once
+            pagerPulseFrom = pageCount;
+            pagerPulseAt = android.os.SystemClock.uptimeMillis();
+        }
         pageCount = count;
         pageIndex = index;
         invalidate();
@@ -183,6 +194,19 @@ public class DiagonalView extends View {
         infoTitlePaint.setTextAlign(Paint.Align.LEFT);
         infoSubPaint.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
         infoSubPaint.setTextAlign(Paint.Align.LEFT);
+        // per-background typefaces of the tablet's non-music pages (created once)
+        tfTitleDefault = infoTitlePaint.getTypeface();
+        tfSubDefault = infoSubPaint.getTypeface();
+        tfLight = Typeface.create("sans-serif-light", Typeface.NORMAL);
+        tfThin = Typeface.create("sans-serif-thin", Typeface.NORMAL);
+        tfRegular = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL);
+        tfMono = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD);
+        tfMonoSub = Typeface.create(Typeface.MONOSPACE, Typeface.NORMAL);
+        tfCondSub = Typeface.create("sans-serif-condensed", Typeface.NORMAL);
+        tfCond = android.os.Build.VERSION.SDK_INT >= 28
+                ? Typeface.create(tfCondSub, 500, false)   // condensed medium
+                : Typeface.create("sans-serif-condensed", Typeface.BOLD);
+        fxPaint.setStyle(Paint.Style.FILL);
 
         scroller = new OverScroller(context);
         gestures = new GestureDetector(context, new Gestures());
@@ -524,6 +548,23 @@ public class DiagonalView extends View {
         boolean music, playing;
         boolean compact;                // notifications: smaller type
         android.graphics.Bitmap mini;   // paused music: small cover + ▶ in the corner of the clock
+        // entrance animations (styled backgrounds): set on the first frame this content is really seen
+        long enterAt;                   // 0 = not shown yet
+        boolean notifFx;                // play the notification entrance (shine + icon pop)
+        String prevTitle = "";          // title it replaced (TECH: unchanged columns don't re-decode)
+        int seed;                       // random-but-stable order of letters (STARS)
+        // fitted title, glyph by glyph; rebuilt only when text / size / style / width change
+        char[] tChars = new char[0];
+        float[] tX = new float[1];      // x of each glyph from the title start; tX[tN] = full width
+        int tN;
+        boolean tSimple;                // safe to draw char by char (no surrogates / shaping scripts)
+        boolean tFull, sFull;           // not ellipsized: stays valid while it still fits
+        float tKeySize = -1f, tKeyAvail = -1f;
+        int tKeyMode = -1;
+        CharSequence subFit = "";
+        float sW;
+        float sKeySize = -1f, sKeyAvail = -1f;
+        int sKeyMode = -1;
     }
 
     private InfoContent infoNow = new InfoContent(), infoPrev;
@@ -634,6 +675,10 @@ public class DiagonalView extends View {
         }
         cancelDismissAnim();   // only real new content stops a dismiss in progress
         dismissDrag = 0f;
+        if (!infoNow.music) n.prevTitle = infoNow.title;
+        n.seed = n.title.hashCode() * 31 + n.sub.hashCode();
+        // a notification page coming into view (another page before, or a different notification)
+        n.notifFx = compact && (!infoNow.compact || n.icon != infoNow.icon || !n.title.equals(infoNow.title));
         boolean onlyText = n.music == infoNow.music && n.icon == infoNow.icon && color == infoColorTo;
         infoColorFrom = currentInfoColor();
         infoColorTo = color;
@@ -687,29 +732,39 @@ public class DiagonalView extends View {
         bandPaint.setColor(infoColor);
         canvas.drawRect(tmpRect, bandPaint);
         if (snapshotMode) return;
+        frameNow = android.os.SystemClock.uptimeMillis();
+        fxRunning = false;
+        iconR = 0f;
         float sceneA = drawTabletScene(canvas, s);
 
         visibleT(s);
         float tMin = tRange[0] + capMargin, tMax = tRange[1] - capMargin;
         if (tMax - tMin < 80 * dp) return;
+        // the new content's own entrance starts when it first really shows (mid cross-fade)
+        if (infoNow.enterAt == 0 && (infoFade >= 0.5f || infoPrev == null)) infoNow.enterAt = frameNow;
         canvas.save();
         canvas.rotate(-90f, s, (tMin + tMax) / 2f);   // text reads bottom-left → top-right
         canvas.save();
         float dragAlpha = 1f - Math.min(1f, Math.abs(dismissDrag) / band);   // fades as it is pushed up
         canvas.translate(0, dismissDrag);
         if (dismissDrag != 0f && infoFade >= 1f) {
-            drawInfoContent(canvas, infoNow, s, tMin, tMax, Math.max(0f, dragAlpha));
+            drawInfoContentFx(canvas, infoNow, s, tMin, tMax, Math.max(0f, dragAlpha));
         } else if (infoFade < 1f && infoPrev != null) {
             // cross-fade: old content out in the first half, new content in during the second
             if (infoFade < 0.5f) drawInfoContent(canvas, infoPrev, s, tMin, tMax, 1f - infoFade * 2f);
-            else drawInfoContent(canvas, infoNow, s, tMin, tMax, infoFade * 2f - 1f);
+            else drawInfoContentFx(canvas, infoNow, s, tMin, tMax,
+                    hasEntrance(infoNow) ? 1f : infoFade * 2f - 1f);   // styled: the entrance does the fade
         } else {
-            drawInfoContent(canvas, infoNow, s, tMin, tMax, 1f);
+            drawInfoContentFx(canvas, infoNow, s, tMin, tMax, 1f);
+        }
+        if (infoNow.notifFx && infoNow.enterAt != 0 && (dismissDrag == 0f || infoFade < 1f)) {
+            drawNotifFx(canvas, s, tMin, tMax, (frameNow - infoNow.enterAt) / (float) NOTIF_MS);
         }
         canvas.restore();
         drawStatus(canvas, s, tMin, tMax);
         drawPager(canvas, s, tMin, tMax);
         canvas.restore();
+        if (fxRunning) postInvalidateOnAnimation();   // only while a short transition runs
         if (infoNow.music) scheduleTick(infoNow.playing ? 1000 : 15000);   // progress bar + clock
         if (sceneA > 0f && tabletBg.isAnimated()) {
             // ~30 fps only while really seen; under a panel / dialog just a slow 2 fps
@@ -766,7 +821,6 @@ public class DiagonalView extends View {
 
     /** Draws one look of the centre stripe in the rotated (reading) frame, centred on x = s. */
     private void drawInfoContent(Canvas canvas, InfoContent c, float s, float tMin, float tMax, float alpha) {
-        int a = Math.round(255 * alpha);
         float mid = (tMin + tMax) / 2f;
         float len = tMax - tMin;
         float left = s - len / 2f, right = s + len / 2f;
@@ -777,8 +831,11 @@ public class DiagonalView extends View {
         if (!c.music && c.mini != null) {
             // paused music: small cover with ▶ at the top end of the stripe
             float mx = right - gap - miniS;
+            // styled pages: the mini cover fades in with the text's entrance instead of popping
+            float miniA = alpha * Math.min(1f, enterProgress(c, styleOf(c)) * 2.5f);
+            int ma = Math.round(255 * miniA);
             iconRect.set(mx, mid - miniS / 2f, mx + miniS, mid + miniS / 2f);
-            iconPaint.setAlpha(a);
+            iconPaint.setAlpha(ma);
             canvas.save();
             ctlPath.reset();
             ctlPath.addRoundRect(iconRect, 12 * dp, 12 * dp, Path.Direction.CW);
@@ -787,10 +844,10 @@ public class DiagonalView extends View {
             canvas.restore();
             iconPaint.setAlpha(255);
             ctlPaint.setColor(0x99000000);
-            ctlPaint.setAlpha(Math.round(150 * alpha));
+            ctlPaint.setAlpha(Math.round(150 * miniA));
             canvas.drawCircle(iconRect.centerX(), iconRect.centerY(), miniS * 0.3f, ctlPaint);
             ctlPaint.setColor(0xFFFFFFFF);
-            ctlPaint.setAlpha(a);
+            ctlPaint.setAlpha(ma);
             drawPlayPause(canvas, iconRect.centerX() + 2 * dp, iconRect.centerY(), miniS * 0.22f, false);
             blockR = mx - gap;
         }
@@ -804,19 +861,65 @@ public class DiagonalView extends View {
         if (textAvail < 40 * dp) return;
 
         float baseTitle = infoTitlePaint.getTextSize(), baseSub = infoSubPaint.getTextSize();
-        if (c.compact) {
-            infoTitlePaint.setTextSize(baseTitle * 0.55f);
-            infoSubPaint.setTextSize(baseSub * 0.95f);
+        float tMul = c.compact ? 0.55f : 1f, sMul = c.compact ? 0.95f : 1f;
+        int mode = styleOf(c);
+        switch (mode) {   // per-background typography (music pages: styleOf() is NONE)
+            case TabletBg.SKY:      // light, airy, a bigger clock
+                infoTitlePaint.setTypeface(tfLight);
+                infoSubPaint.setTypeface(tfRegular);
+                if (!c.compact) tMul *= 1.12f;
+                break;
+            case TabletBg.TECH:     // terminal
+                infoTitlePaint.setTypeface(tfMono);
+                infoSubPaint.setTypeface(tfMonoSub);
+                tMul *= 0.86f;
+                sMul *= 0.92f;
+                break;
+            case TabletBg.AURORA:   // thin with a glow (light on small notification type)
+                infoTitlePaint.setTypeface(c.compact ? tfLight : tfThin);
+                infoSubPaint.setTypeface(tfLight);
+                if (!c.compact) tMul *= 1.04f;
+                break;
+            case TabletBg.WAVES:    // condensed medium
+                infoTitlePaint.setTypeface(tfCond);
+                infoSubPaint.setTypeface(tfCondSub);
+                tMul *= 1.06f;
+                break;
+            case TabletBg.STARS:    // wide letter spacing, light
+                infoTitlePaint.setTypeface(tfLight);
+                infoTitlePaint.setLetterSpacing(0.12f);
+                infoSubPaint.setTypeface(tfRegular);
+                infoSubPaint.setLetterSpacing(0.08f);
+                tMul *= 0.94f;
+                break;
+            default: break;         // NONE / IMAGE: the default heavy type (IMAGE adds a shadow)
         }
+        infoTitlePaint.setTextSize(baseTitle * tMul);
+        infoSubPaint.setTextSize(baseSub * sMul);
         try {
-            drawInfoText(canvas, c, s, tMin, tMax, alpha);
+            drawInfoText(canvas, c, s, tMin, tMax, alpha, mode);
         } finally {
+            // the music page (and everything else using these paints) gets the plain look back
             infoTitlePaint.setTextSize(baseTitle);
             infoSubPaint.setTextSize(baseSub);
+            if (mode != TabletBg.NONE) {
+                infoTitlePaint.setTypeface(tfTitleDefault);
+                infoSubPaint.setTypeface(tfSubDefault);
+                infoTitlePaint.setLetterSpacing(0f);
+                infoSubPaint.setLetterSpacing(0f);
+                infoTitlePaint.clearShadowLayer();
+                infoSubPaint.clearShadowLayer();
+            }
         }
     }
 
-    private void drawInfoText(Canvas canvas, InfoContent c, float s, float tMin, float tMax, float alpha) {
+    private void drawInfoText(Canvas canvas, InfoContent c, float s, float tMin, float tMax, float alpha, int mode) {
+        if (mode >= TabletBg.SKY) { drawStyledText(canvas, c, s, tMin, tMax, alpha, mode); return; }
+        if (mode == TabletBg.IMAGE) {
+            // over a photo: a soft dark drop shadow keeps the bold type legible
+            infoTitlePaint.setShadowLayer(5 * dp, 0f, 1.5f * dp, ((int) (0x99 * alpha) << 24));
+            infoSubPaint.setShadowLayer(4 * dp, 0f, 1f * dp, ((int) (0x99 * alpha) << 24));
+        }
         int a = Math.round(255 * alpha);
         float mid = (tMin + tMax) / 2f;
         float len = tMax - tMin;
@@ -841,17 +944,13 @@ public class DiagonalView extends View {
         float tw = infoTitlePaint.measureText(t, 0, t.length());
         float sw = infoSubPaint.measureText(st, 0, st.length());
         float blockW = iconW + Math.max(tw, sw);
-        Paint.FontMetrics fa = infoTitlePaint.getFontMetrics();
-        Paint.FontMetrics fb = infoSubPaint.getFontMetrics();
+        infoTitlePaint.getFontMetrics(fmA);   // reused objects, no allocation per frame
+        infoSubPaint.getFontMetrics(fmB);
+        Paint.FontMetrics fa = fmA, fb = fmB;
         float titleH = fa.descent - fa.ascent, subH = st.length() > 0 ? fb.descent - fb.ascent : 0f;
         float top = -(titleH + subH) / 2f;
         float x0 = (blockL + blockR) / 2f - blockW / 2f;
-        if (c.icon != null) {
-            iconRect.set(x0, mid - iconSize / 2f, x0 + iconSize, mid + iconSize / 2f);
-            iconPaint.setAlpha(a);
-            canvas.drawBitmap(c.icon, null, iconRect, iconPaint);
-            iconPaint.setAlpha(255);
-        }
+        if (c.icon != null) drawInfoIcon(canvas, c, x0, mid, alpha);
         float tx = x0 + iconW;
         canvas.drawText(t, 0, t.length(), tx, mid + top - fa.ascent, infoTitlePaint);
         if (st.length() > 0) canvas.drawText(st, 0, st.length(), tx, mid + top + titleH - fb.ascent, infoSubPaint);
@@ -901,6 +1000,511 @@ public class DiagonalView extends View {
         }
     }
 
+    // ---- per-background typography + text / notification animations (non-music pages) ----
+
+    private Typeface tfTitleDefault, tfSubDefault, tfLight, tfThin, tfRegular, tfMono, tfMonoSub, tfCond, tfCondSub;
+    private final Paint.FontMetrics fmA = new Paint.FontMetrics(), fmB = new Paint.FontMetrics();
+    private final Paint fxPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final android.graphics.Matrix fxMatrix = new android.graphics.Matrix();
+    private android.graphics.LinearGradient shineShader;   // rebuilt only when the shine colour changes
+    private int shineShaderColor;
+    private final char[] glyphBuf = new char[1];
+    private static final char[] SCRAMBLE = "0123456789ABCDEF#$%&*+=<>/\\?@".toCharArray();
+    private static final String CURSOR = "▌";   // ▌
+    private static final long NOTIF_MS = 850;
+    private long frameNow;            // uptime of the frame being drawn
+    private boolean fxRunning;        // some short transition wants the next frame
+    private int glowColor = 0xFFFFFFFF;
+    private float iconCx, iconCy, iconR;   // icon of the current page this frame (ripple centre)
+    // title / sub shadow (glow) at full alpha; scaled with the drawn alpha
+    private float tShR, tShDy, sShR, sShDy;
+    private int tShCol, sShCol;
+
+    private int styleOf(InfoContent c) { return c.music ? TabletBg.NONE : tabletBg.getMode(); }
+
+    private static long enterMs(int mode) {
+        switch (mode) {
+            case TabletBg.SKY: return 650;
+            case TabletBg.TECH: return 700;
+            case TabletBg.AURORA: return 900;
+            case TabletBg.WAVES: return 850;
+            case TabletBg.STARS: return 950;
+            default: return 0;   // NONE / IMAGE: the plain cross-fade
+        }
+    }
+
+    private boolean hasEntrance(InfoContent c) { return enterMs(styleOf(c)) > 0; }
+
+    /** 0..1 of the current content's styled entrance (1 = settled); asks for frames while running. */
+    private float enterProgress(InfoContent c, int mode) {
+        long d = enterMs(mode);
+        if (d == 0 || c != infoNow || c.enterAt == 0) return 1f;
+        float p = (frameNow - c.enterAt) / (float) d;
+        if (p >= 1f) return 1f;
+        fxRunning = true;
+        return Math.max(0f, p);
+    }
+
+    /** TECH notification entrance: a few horizontal slices jump sideways for ~150 ms. */
+    private void drawInfoContentFx(Canvas canvas, InfoContent c, float s, float tMin, float tMax, float alpha) {
+        long since = c.enterAt == 0 ? -1 : frameNow - c.enterAt;
+        if (c.notifFx && styleOf(c) == TabletBg.TECH && since >= 0 && since < 160) {
+            fxRunning = true;
+            float mid = (tMin + tMax) / 2f, len = tMax - tMin, half = band / 2f;
+            float l = s - len / 2f - 30 * dp, r = s + len / 2f + 30 * dp;
+            int slices = 4;
+            float h = band / slices;
+            long frame = frameNow / 40;
+            for (int k = 0; k < slices; k++) {
+                float off = ((hash(k, frame) & 0xFF) / 255f - 0.5f) * 26 * dp;
+                if ((hash(k + 7, frame) & 3) == 0) off = 0f;
+                canvas.save();
+                canvas.clipRect(l, mid - half + k * h, r, mid - half + (k + 1) * h);
+                canvas.translate(off, 0f);
+                drawInfoContent(canvas, c, s, tMin, tMax, alpha);
+                canvas.restore();
+            }
+            return;
+        }
+        drawInfoContent(canvas, c, s, tMin, tMax, alpha);
+    }
+
+    /** Page icon; a notification's pops in (0.6 → 1.08 → 1), styled pages fade it with the text. */
+    private void drawInfoIcon(Canvas canvas, InfoContent c, float x0, float mid, float alpha) {
+        float size = iconSize, ia = alpha;
+        if (c == infoNow && c.enterAt != 0) {
+            long since = frameNow - c.enterAt;
+            if (c.notifFx && since < 520) {
+                fxRunning = true;
+                float u = Math.max(0f, since / 520f);
+                size *= popScale(u);
+                ia *= Math.min(1f, u * 4f);
+            } else {
+                float p = enterProgress(c, styleOf(c));
+                if (p < 1f) ia *= Math.min(1f, p * 2.5f);
+            }
+        }
+        float cx = x0 + iconSize / 2f;
+        iconRect.set(cx - size / 2f, mid - size / 2f, cx + size / 2f, mid + size / 2f);
+        iconPaint.setAlpha(Math.round(255 * clamp01(ia)));
+        canvas.drawBitmap(c.icon, null, iconRect, iconPaint);
+        iconPaint.setAlpha(255);
+        if (c == infoNow) { iconCx = cx; iconCy = mid; iconR = iconSize / 2f; }
+    }
+
+    private static float popScale(float u) {
+        if (u < 0.6f) {
+            float k = u / 0.6f;
+            k = 1f - (1f - k) * (1f - k);
+            return 0.6f + 0.48f * k;
+        }
+        float k = Math.min(1f, (u - 0.6f) / 0.4f);
+        return 1.08f - 0.08f * k * k * (3f - 2f * k);
+    }
+
+    /** Text block of a non-music page on SKY / TECH / AURORA / WAVES / STARS. */
+    private void drawStyledText(Canvas canvas, InfoContent c, float s, float tMin, float tMax, float alpha, int mode) {
+        float mid = (tMin + tMax) / 2f, len = tMax - tMin;
+        float left = s - len / 2f, right = s + len / 2f, gap = 10 * dp;
+        float blockL = left + iconGap, blockR = right - iconGap;
+        if (c.mini != null) blockR = right - gap - 52 * dp - gap;
+        float iconW = c.icon != null ? iconSize + iconGap : 0f;
+        float textAvail = blockR - blockL - iconW;
+        if (textAvail < 40 * dp) return;
+        float p = enterProgress(c, mode);
+        styleColors(c, mode, alpha);
+        float cursorW = mode == TabletBg.TECH ? infoTitlePaint.measureText(CURSOR) : 0f;
+        ensureTitle(c, mode, textAvail - cursorW);
+        CharSequence st = ensureSub(c, mode, textAvail);
+        float tw = c.tX[c.tN] + cursorW;
+        float blockW = iconW + Math.max(tw, c.sW);
+        infoTitlePaint.getFontMetrics(fmA);
+        infoSubPaint.getFontMetrics(fmB);
+        float titleH = fmA.descent - fmA.ascent, subH = st.length() > 0 ? fmB.descent - fmB.ascent : 0f;
+        float top = -(titleH + subH) / 2f;
+        float x0 = (blockL + blockR) / 2f - blockW / 2f;
+        if (c.icon != null) drawInfoIcon(canvas, c, x0, mid, alpha);
+        float tx = x0 + iconW;
+        float ty = mid + top - fmA.ascent, sy = mid + top + titleH - fmB.ascent;
+        int ta = infoTitlePaint.getAlpha(), sa = infoSubPaint.getAlpha();
+        // SKY: the new text slides up a little while fading in
+        float lift = mode == TabletBg.SKY && p < 1f ? (1f - easeOut(p)) * 12 * dp : 0f;
+        drawTitle(canvas, c, mode, tx, ty + lift, p, ta);
+        if (mode == TabletBg.TECH && c.tN > 0) {
+            // block cursor: rides the typing head, then blinks (the TECH scene already ticks)
+            int n = c.tN;
+            float cx;
+            boolean on;
+            if (p < 1f) {
+                cx = tx + c.tX[Math.min(n, (int) Math.floor(p / 0.55f * (n - 1)) + 1)];
+                on = true;
+            } else {
+                cx = tx + c.tX[n];
+                on = (frameNow / 530) % 2 == 0;
+            }
+            if (on) canvas.drawText(CURSOR, cx, ty, infoTitlePaint);
+        }
+        if (st.length() > 0) {
+            float sp = p >= 1f ? 1f : clamp01((p - 0.2f) / 0.8f);
+            if (mode == TabletBg.TECH) {
+                int n = st.length(), shown = sp >= 1f ? n : Math.round(n * sp);   // typewriter
+                if (shown > 0) canvas.drawText(st, 0, shown, tx, sy, infoSubPaint);
+            } else {
+                float e = easeOut(sp);
+                float dy = mode == TabletBg.SKY ? (1f - e) * 12 * dp : mode == TabletBg.WAVES ? (1f - e) * 8 * dp : 0f;
+                setSubAlpha(Math.round(sa * e));
+                canvas.drawText(st, 0, st.length(), tx, sy + dy, infoSubPaint);
+                setSubAlpha(sa);
+            }
+        }
+    }
+
+    /** Title: whole when settled, glyph by glyph while the entrance runs (and always for WAVES). */
+    private void drawTitle(Canvas canvas, InfoContent c, int mode, float x, float y, float p, int ta) {
+        int n = c.tN;
+        if (n == 0) return;
+        boolean perGlyph = c.tSimple && ((p < 1f && mode != TabletBg.SKY) || mode == TabletBg.WAVES);
+        if (!perGlyph) {
+            float e = p >= 1f ? 1f : easeOut(p);
+            setTitleAlpha(Math.round(ta * e));
+            canvas.drawText(c.tChars, 0, n, x, y, infoTitlePaint);
+            setTitleAlpha(ta);
+            if (mode == TabletBg.STARS && p >= 1f) drawSparkle(canvas, c, x, y, ta);
+            return;
+        }
+        int baseCol = infoTitlePaint.getColor() | 0xFF000000;
+        long scrambleFrame = frameNow / 45;
+        float bobAmp = (c.compact ? 1.2f : 2.2f) * dp;
+        float rise = (fmA.descent - fmA.ascent) * 0.55f;
+        boolean techSame = c.prevTitle.length() == c.title.length();
+        for (int i = 0; i < n; i++) {
+            char ch = c.tChars[i];
+            if (ch == ' ') continue;
+            float f = n > 1 ? i / (float) (n - 1) : 0f;
+            float gy = y, ga = 1f;
+            char draw = ch;
+            int col = 0;
+            switch (mode) {
+                case TabletBg.TECH: {   // typewriter + scrambled glyphs resolving into the real ones
+                    if (p >= 1f || (techSame && c.prevTitle.charAt(i) == ch)) break;
+                    float r0 = f * 0.55f;
+                    if (p < r0) { ga = 0f; break; }
+                    if (p < r0 + 0.3f) {
+                        draw = SCRAMBLE[(hash(i, scrambleFrame) & 0x7FFFFFFF) % SCRAMBLE.length];
+                        ga = 0.8f;
+                    }
+                    break;
+                }
+                case TabletBg.AURORA: {  // a glow-coloured sweep passes left → right, fading the letters in
+                    float k = clamp01((p * 1.6f - f * 0.6f) * 1.8f);
+                    ga = k;
+                    col = mix(glowColor, baseCol, k * k);
+                    break;
+                }
+                case TabletBg.WAVES: {   // letters rise one after another, then bob gently
+                    if (p < 1f) {
+                        float q = clamp01((p - f * 0.45f) / 0.55f);
+                        ga = Math.min(1f, q * 2f);
+                        gy += (1f - easeOutBack(q)) * rise;
+                    }
+                    gy += (float) Math.sin(frameNow / 420.0 + i * 0.55) * bobAmp;
+                    break;
+                }
+                case TabletBg.STARS: {   // letters light up in a random order
+                    float d = ((hash(i, c.seed) & 0xFFFF) / 65535f) * 0.6f;
+                    float q = clamp01((p - d) / 0.4f);
+                    ga = q * q;
+                    break;
+                }
+                default: break;
+            }
+            if (ga <= 0.004f) continue;
+            if (col != 0) infoTitlePaint.setColor(col);
+            setTitleAlpha(Math.round(ta * ga));
+            glyphBuf[0] = draw;
+            canvas.drawText(glyphBuf, 0, 1, x + c.tX[i], gy, infoTitlePaint);
+        }
+        infoTitlePaint.setColor(baseCol);
+        setTitleAlpha(ta);
+    }
+
+    /** STARS: now and then a little four-point twinkle on one letter. */
+    private void drawSparkle(Canvas canvas, InfoContent c, float x, float y, int ta) {
+        long period = 2600;
+        float ph = (frameNow % period) / 520f;
+        if (ph >= 1f || c.tN == 0) return;
+        int idx = (hash((int) (frameNow / period), c.seed) & 0x7FFFFFFF) % c.tN;
+        if (c.tChars[idx] == ' ') return;
+        float w = c.tX[idx + 1] - c.tX[idx];
+        float cx = x + c.tX[idx] + w * 0.7f, cy = y + fmA.ascent * 0.7f;
+        float k = (float) Math.sin(Math.PI * ph);
+        float r = (3f + 5f * k) * dp * (c.compact ? 0.7f : 1f);
+        fxPaint.setShader(null);
+        fxPaint.setColor(0xFFFFFFFF);
+        fxPaint.setAlpha(Math.round(ta * k));
+        fxPaint.setStrokeWidth(1.4f * dp);
+        fxPaint.setStrokeCap(Paint.Cap.ROUND);
+        canvas.drawLine(cx - r, cy, cx + r, cy, fxPaint);
+        canvas.drawLine(cx, cy - r, cx, cy + r, fxPaint);
+        canvas.drawCircle(cx, cy, 1.6f * dp * k, fxPaint);
+    }
+
+    /** Colours and glow of the styled modes (shadow layers in the glow colour). */
+    private void styleColors(InfoContent c, int mode, float alpha) {
+        int title = c.text, sub = c.text, subA = 200;
+        boolean light = luma(c.text) > 0.55f;
+        tShR = 0f; tShDy = 0f; sShR = 0f; sShDy = 0f;
+        switch (mode) {
+            case TabletBg.SKY: {   // warm by day, cool by night
+                int tint = tabletBg.isDay() ? 0xFFFFE4BE : 0xFFCCDBFF;
+                if (light) { title = mix(c.text, tint, 0.35f); sub = mix(c.text, tint, 0.25f); }
+                tShR = 3 * dp; tShDy = 1 * dp; tShCol = 0x48000000;
+                sShR = 2 * dp; sShDy = 0.5f * dp; sShCol = 0x40000000;
+                break;
+            }
+            case TabletBg.TECH:   // neon
+                title = 0xFF5CFFD8;
+                sub = 0xFF8DFFB4;
+                subA = 215;
+                glowColor = 0xFF39FFC0;
+                tShR = 7 * dp; tShCol = 0xB039FFC0;
+                sShR = 4 * dp; sShCol = 0x8039FFC0;
+                break;
+            case TabletBg.AURORA: {   // the glow drifts green ↔ violet; a notification pulses it
+                float k = 0.5f + 0.5f * (float) Math.sin(frameNow * (2 * Math.PI / 9000.0));
+                glowColor = mix(0xFF5CFFB0, 0xFFB98CFF, k);
+                if (light) title = mix(c.text, glowColor, 0.18f);
+                float pulse = 0f;
+                if (c == infoNow && c.notifFx && c.enterAt != 0) {
+                    float q = (frameNow - c.enterAt) / (float) NOTIF_MS;
+                    if (q >= 0f && q < 1f) pulse = (float) Math.sin(Math.PI * q);
+                }
+                tShR = (8f + 10f * pulse) * dp;
+                tShCol = (Math.round(0xB0 + 0x4F * pulse) << 24) | (glowColor & 0xFFFFFF);
+                sShR = 4 * dp; sShCol = 0x70000000 | (glowColor & 0xFFFFFF);
+                break;
+            }
+            case TabletBg.WAVES:
+                if (light) title = mix(c.text, 0xFFD6F3FF, 0.3f);
+                tShR = 3 * dp; tShDy = 1.5f * dp; tShCol = 0x5A001A33;
+                sShR = 2 * dp; sShDy = 1f * dp; sShCol = 0x48001A33;
+                break;
+            case TabletBg.STARS:   // faint white glow
+                glowColor = 0xFFFFFFFF;
+                tShR = 6 * dp; tShCol = 0x66FFFFFF;
+                sShR = 3 * dp; sShCol = 0x40FFFFFF;
+                break;
+            default: break;
+        }
+        infoTitlePaint.setColor(title);
+        infoSubPaint.setColor(sub);
+        setTitleAlpha(Math.round(255 * alpha));
+        setSubAlpha(Math.round(subA * alpha));
+    }
+
+    private void setTitleAlpha(int a) {
+        infoTitlePaint.setAlpha(a);
+        if (tShR > 0f) infoTitlePaint.setShadowLayer(tShR, 0f, tShDy, scaleAlpha(tShCol, a / 255f));
+    }
+
+    private void setSubAlpha(int a) {
+        infoSubPaint.setAlpha(a);
+        if (sShR > 0f) infoSubPaint.setShadowLayer(sShR, 0f, sShDy, scaleAlpha(sShCol, a / 255f));
+    }
+
+    /** Fitted title + glyph positions; rebuilt only when text, size, style or (if cut) width change. */
+    private void ensureTitle(InfoContent c, int mode, float avail) {
+        float size = infoTitlePaint.getTextSize();
+        float b = (float) Math.floor(avail / (4 * dp)) * 4 * dp;   // coarse steps: no rebuild every scroll pixel
+        if (c.tKeyMode == mode && c.tKeySize == size && (c.tFull ? c.tX[c.tN] <= avail : c.tKeyAvail == b)) return;
+        c.tKeyMode = mode;
+        c.tKeySize = size;
+        c.tKeyAvail = b;
+        CharSequence t = fit(c.title, infoTitlePaint, b);
+        c.tFull = t == c.title;
+        int n = t.length();
+        if (c.tChars.length < n) c.tChars = new char[n];
+        if (c.tX.length < n + 1) c.tX = new float[n + 1];
+        TextUtils.getChars(t, 0, n, c.tChars, 0);
+        c.tN = n;
+        boolean simple = true;
+        for (int i = 0; i < n && simple; i++) simple = simpleChar(c.tChars[i]);
+        c.tSimple = simple;
+        c.tX[0] = 0f;
+        for (int i = 1; i <= n; i++) c.tX[i] = infoTitlePaint.measureText(c.tChars, 0, i);
+    }
+
+    private CharSequence ensureSub(InfoContent c, int mode, float avail) {
+        float size = infoSubPaint.getTextSize();
+        float b = (float) Math.floor(avail / (4 * dp)) * 4 * dp;
+        if (c.sKeyMode == mode && c.sKeySize == size && (c.sFull ? c.sW <= avail : c.sKeyAvail == b)) return c.subFit;
+        c.sKeyMode = mode;
+        c.sKeySize = size;
+        c.sKeyAvail = b;
+        c.subFit = fit(c.sub, infoSubPaint, b);
+        c.sFull = c.subFit == c.sub;
+        c.sW = infoSubPaint.measureText(c.subFit, 0, c.subFit.length());
+        return c.subFit;
+    }
+
+    /** Can be drawn one char at a time without breaking shaping (no surrogates, marks, RTL / Indic…). */
+    private static boolean simpleChar(char ch) {
+        if (Character.isSurrogate(ch)) return false;
+        if (ch >= 0x0300 && ch <= 0x036F) return false;
+        if (ch >= 0x0483 && ch <= 0x0489) return false;
+        if (ch >= 0x0590 && ch <= 0x109F) return false;
+        if (ch >= 0x1100 && ch <= 0x11FF) return false;
+        if (ch >= 0x200B && ch <= 0x200F) return false;
+        if (ch >= 0x20D0 && ch <= 0x20FF) return false;
+        if (ch >= 0xFB1D && ch <= 0xFEFF) return false;
+        return true;
+    }
+
+    /** Notification entrance over the tablet, by background: shine / scanline / shooting star / glow / ripple. */
+    private void drawNotifFx(Canvas canvas, float s, float tMin, float tMax, float q) {
+        if (q < 0f || q >= 1f) return;
+        fxRunning = true;
+        int mode = tabletBg.getMode();
+        float mid = (tMin + tMax) / 2f, len = tMax - tMin, half = band / 2f;
+        float L = s - len / 2f, R = s + len / 2f, T = mid - half, B = mid + half;
+        float fade = q < 0.8f ? 1f : (1f - q) / 0.2f;
+        canvas.save();
+        canvas.clipRect(L, T, R, B);
+        fxPaint.setStyle(Paint.Style.FILL);
+        switch (mode) {
+            case TabletBg.TECH: {   // scanline sweep with a faint trail over fine static lines
+                float y = T + (B - T) * easeInOut(clamp01(q / 0.75f));
+                fxPaint.setShader(null);
+                fxPaint.setColor(0xFF5CFFD8);
+                fxPaint.setAlpha(Math.round(26 * fade));
+                float step = 4 * dp;
+                for (float yy = T; yy < B; yy += step) canvas.drawRect(L, yy, R, yy + dp, fxPaint);
+                fxPaint.setAlpha(Math.round(60 * fade));
+                canvas.drawRect(L, y - 18 * dp, R, y, fxPaint);
+                fxPaint.setAlpha(Math.round(220 * fade));
+                canvas.drawRect(L, y - 1.2f * dp, R, y + 1.2f * dp, fxPaint);
+                break;
+            }
+            case TabletBg.STARS: {  // a shooting star streaks across
+                drawShine(canvas, L, R, T, B, mid, q, 0x38FFFFFF, band * 0.8f);
+                float u = clamp01((q - 0.05f) / 0.6f);
+                if (u > 0f && u < 1f) {
+                    float sx = L + len * 0.1f, sy = T - 8 * dp, ex = L + len * 0.85f, ey = B + 8 * dp;
+                    float e = easeOut(u);
+                    float hx = sx + (ex - sx) * e, hy = sy + (ey - sy) * e;
+                    float dx = ex - sx, dy = ey - sy, dl = (float) Math.hypot(dx, dy);
+                    dx /= dl;
+                    dy /= dl;
+                    float tail = 120 * dp * (1f - 0.5f * u), su = (1f - u) * fade;
+                    fxPaint.setShader(null);
+                    fxPaint.setColor(0xFFFFFFFF);
+                    fxPaint.setStrokeCap(Paint.Cap.ROUND);
+                    for (int k = 0; k < 6; k++) {
+                        float a0 = k / 6f, a1 = (k + 1) / 6f;
+                        fxPaint.setStrokeWidth((2.6f - 2f * a0) * dp);
+                        fxPaint.setAlpha(Math.round(230 * (1f - a0) * Math.min(1f, su * 3f)));
+                        canvas.drawLine(hx - dx * tail * a0, hy - dy * tail * a0, hx - dx * tail * a1, hy - dy * tail * a1, fxPaint);
+                    }
+                    fxPaint.setAlpha(Math.round(255 * Math.min(1f, su * 3f)));
+                    canvas.drawCircle(hx, hy, 2.4f * dp, fxPaint);
+                }
+                break;
+            }
+            case TabletBg.AURORA: {   // a soft glow pulse in the aurora colour (text glow pulses too)
+                float k = (float) Math.sin(Math.PI * q);
+                fxPaint.setShader(null);
+                fxPaint.setColor(glowColor);
+                fxPaint.setAlpha(Math.round(56 * k));
+                canvas.drawRect(L, T, R, B, fxPaint);
+                drawShine(canvas, L, R, T, B, mid, q, 0x50FFFFFF, band * 0.9f);
+                break;
+            }
+            case TabletBg.WAVES: {   // ripple rings from the icon
+                drawShine(canvas, L, R, T, B, mid, q, 0x48E0F6FF, band * 0.9f);
+                float cx = iconR > 0f ? iconCx : L + iconGap + 24 * dp, cy = iconR > 0f ? iconCy : mid;
+                float r0 = iconR > 0f ? iconR : 16 * dp;
+                fxPaint.setShader(null);
+                fxPaint.setStyle(Paint.Style.STROKE);
+                fxPaint.setColor(0xFFCFF2FF);
+                for (int k = 0; k < 2; k++) {
+                    float u = clamp01((q - k * 0.22f) / 0.7f);
+                    if (u <= 0f || u >= 1f) continue;
+                    fxPaint.setStrokeWidth((2.5f * (1f - u) + 0.8f) * dp);
+                    fxPaint.setAlpha(Math.round(190 * (1f - u)));
+                    canvas.drawCircle(cx, cy, r0 + band * 0.85f * easeOut(u), fxPaint);
+                }
+                fxPaint.setStyle(Paint.Style.FILL);
+                break;
+            }
+            case TabletBg.SKY:   // sunbeam by day, moonlight by night
+                drawShine(canvas, L, R, T, B, mid, q, tabletBg.isDay() ? 0x8CFFD28A : 0x78C4D6FF, band * 1.4f);
+                break;
+            default:             // NONE / IMAGE: a white shine
+                drawShine(canvas, L, R, T, B, mid, q, 0x70FFFFFF, band * 0.9f);
+                break;
+        }
+        canvas.restore();
+    }
+
+    /** A slanted light band sweeping left → right (gradient built once per colour, moved by a matrix). */
+    private void drawShine(Canvas canvas, float L, float R, float T, float B, float mid, float q, int color, float w) {
+        float u = clamp01(q / 0.75f);
+        if (u >= 1f) return;
+        if (shineShader == null || shineShaderColor != color) {
+            shineShader = new android.graphics.LinearGradient(0f, 0f, 1f, 0f,
+                    new int[]{color & 0xFFFFFF, color, color & 0xFFFFFF}, null,
+                    android.graphics.Shader.TileMode.CLAMP);
+            shineShaderColor = color;
+        }
+        float slant = (B - T) * 0.5f;
+        float x = L - w - slant + (R - L + 2 * w + 2 * slant) * easeInOut(u);
+        fxMatrix.setScale(w, 1f);
+        fxMatrix.postTranslate(x, 0f);
+        fxMatrix.postSkew(-0.5f, 0f, 0f, mid);
+        shineShader.setLocalMatrix(fxMatrix);
+        fxPaint.setStyle(Paint.Style.FILL);
+        fxPaint.setColor(0xFFFFFFFF);
+        fxPaint.setShader(shineShader);
+        canvas.drawRect(L, T, R, B, fxPaint);
+        fxPaint.setShader(null);
+    }
+
+    private static float clamp01(float v) { return v < 0f ? 0f : (v > 1f ? 1f : v); }
+
+    private static float easeOut(float t) { float k = 1f - clamp01(t); return 1f - k * k * k; }
+
+    private static float easeInOut(float t) { t = clamp01(t); return t * t * (3f - 2f * t); }
+
+    private static float easeOutBack(float t) {
+        float k = clamp01(t) - 1f;
+        return 1f + 2.70158f * k * k * k + 1.70158f * k * k;
+    }
+
+    private static int hash(int a, long b) {
+        long h = a * 0x9E3779B97F4A7C15L + b * 0xC2B2AE3D27D4EB4FL;
+        h ^= h >>> 29;
+        h *= 0xBF58476D1CE4E5B9L;
+        h ^= h >>> 32;
+        return (int) h;
+    }
+
+    private static float luma(int c) {
+        return (0.299f * ((c >> 16) & 255) + 0.587f * ((c >> 8) & 255) + 0.114f * (c & 255)) / 255f;
+    }
+
+    private static int scaleAlpha(int c, float f) {
+        return (Math.round((c >>> 24) * clamp01(f)) << 24) | (c & 0xFFFFFF);
+    }
+
+    /** Colour blend without the boxing of ArgbEvaluator. */
+    private static int mix(int a, int b, float t) {
+        t = clamp01(t);
+        int aa = a >>> 24, ar = (a >> 16) & 255, ag = (a >> 8) & 255, ab = a & 255;
+        int ba = b >>> 24, br = (b >> 16) & 255, bg = (b >> 8) & 255, bb = b & 255;
+        return (Math.round(aa + (ba - aa) * t) << 24) | (Math.round(ar + (br - ar) * t) << 16)
+                | (Math.round(ag + (bg - ag) * t) << 8) | Math.round(ab + (bb - ab) * t);
+    }
+
     private long clockMinute = -1;
     private String clockText = "";
 
@@ -920,11 +1524,26 @@ public class DiagonalView extends View {
         float y = mid + band / 2f - (infoNow.music ? 30 : 16) * dp;
         float r = 3 * dp, step = 11 * dp;
         float x0 = s - (pageCount - 1) * step / 2f;
+        // a new page arrived meanwhile: its dot(s) swell and ring once
+        float pp = pagerPulseAt < 0 ? 1f : (frameNow - pagerPulseAt) / (float) PAGER_PULSE_MS;
+        boolean pulsing = pp >= 0f && pp < 1f;
+        if (pulsing) fxRunning = true;
+        else if (pp >= 1f) pagerPulseAt = -1;
+        float wave = pulsing ? (float) Math.sin(Math.PI * pp) : 0f;
         for (int i = 0; i < pageCount; i++) {
+            float k = pulsing && i >= pagerPulseFrom ? wave : 0f;
+            float rr = (i == pageIndex ? r * 1.3f : r) * (1f + 0.7f * k);
             statusPaint.setStyle(Paint.Style.FILL);
             statusPaint.setColor(infoNow.text);
-            statusPaint.setAlpha(i == pageIndex ? 255 : 90);
-            canvas.drawCircle(x0 + i * step, y, i == pageIndex ? r * 1.3f : r, statusPaint);
+            statusPaint.setAlpha(i == pageIndex ? 255 : Math.round(90 + 165 * k));
+            canvas.drawCircle(x0 + i * step, y, rr, statusPaint);
+            if (k > 0f) {
+                statusPaint.setStyle(Paint.Style.STROKE);
+                statusPaint.setStrokeWidth(1.2f * dp);
+                statusPaint.setAlpha(Math.round(150 * (1f - pp)));
+                canvas.drawCircle(x0 + i * step, y, r * (1.4f + 2.6f * pp), statusPaint);
+                statusPaint.setStyle(Paint.Style.FILL);
+            }
         }
         statusPaint.setAlpha(255);
     }
